@@ -52,8 +52,12 @@ android {
 
         externalNativeBuild {
             cmake {
+                cFlags += listOf("-O3")
                 cppFlags += listOf("-std=c++17", "-O3")
-                arguments += listOf("-DANDROID_STL=c++_shared")
+                arguments += listOf(
+                    "-DANDROID_STL=c++_shared",
+                    "-DANDROID_PLATFORM=android-26"
+                )
             }
         }
     }

@@ -58,6 +58,19 @@ class VoiceCommandParserTest {
         allOn as ParsedVoiceIntent.DeviceControl
         assertEquals(5, allOn.targets.size)
         assertEquals(true, allOn.turnOn)
+        assertEquals(false, allOn.isMalay)
+
+        val stopLed = VoiceCommandParser.parse("Hey Zer0 stop LED 1", preferMalay = false)
+        assertTrue(stopLed is ParsedVoiceIntent.DeviceControl)
+        stopLed as ParsedVoiceIntent.DeviceControl
+        assertEquals(listOf(SmartDeviceId.LED1), stopLed.targets)
+        assertEquals(false, stopLed.turnOn)
+
+        val switchRelay = VoiceCommandParser.parse("Turn on switch 1", preferMalay = false)
+        assertTrue(switchRelay is ParsedVoiceIntent.DeviceControl)
+        switchRelay as ParsedVoiceIntent.DeviceControl
+        assertEquals(listOf(SmartDeviceId.RELAY1), switchRelay.targets)
+        assertEquals(true, switchRelay.turnOn)
     }
 
     @Test

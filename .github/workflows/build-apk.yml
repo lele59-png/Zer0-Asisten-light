@@ -11,6 +11,7 @@ jobs:
   build-apk:
     name: Build Android APK (with llama.cpp & Bundled GGUF)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -60,13 +61,13 @@ jobs:
           ls -lh "$MODEL_FILE"
 
       - name: Run Unit Tests
-        run: gradle -p "$ANDROID_DIR" testDebugUnitTest --no-daemon --stacktrace
+        run: gradle -p "$ANDROID_DIR" testDebugUnitTest --no-daemon --stacktrace --console=plain
 
       - name: Build Debug APK
-        run: gradle -p "$ANDROID_DIR" assembleDebug --no-daemon --stacktrace
+        run: gradle -p "$ANDROID_DIR" assembleDebug --no-daemon --stacktrace --console=plain
 
       - name: Build Release APK (Unsigned)
-        run: gradle -p "$ANDROID_DIR" assembleRelease --no-daemon --stacktrace
+        run: gradle -p "$ANDROID_DIR" assembleRelease --no-daemon --stacktrace --console=plain
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

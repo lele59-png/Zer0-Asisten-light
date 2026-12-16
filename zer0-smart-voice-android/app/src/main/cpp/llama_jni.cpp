@@ -123,7 +123,7 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeInferCommand(
             break;
         }
 
-        char pieceBuf[128];
+        char pieceBuf[256];
         int pieceLen = llama_token_to_piece(vocab, newToken, pieceBuf, sizeof(pieceBuf), 0, false);
         if (pieceLen > 0) {
             output.append(pieceBuf, static_cast<size_t>(pieceLen));

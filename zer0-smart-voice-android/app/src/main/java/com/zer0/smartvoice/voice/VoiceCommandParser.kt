@@ -98,7 +98,7 @@ object VoiceCommandParser {
             return ParsedVoiceIntent.WakeWordOnly
         }
 
-        val isMalay = detectMalay(commandBody, preferMalay)
+        val isMalay = detectMalay(rawText, preferMalay)
 
         // Check PING / STATUS
         if (containsAnyWord(commandBody, listOf("ping", "uji sambungan", "test connection"))) {
@@ -131,24 +131,14 @@ object VoiceCommandParser {
             .replace("zer0", "zero")
             .replace("l e d", "led")
             .replace("l.e.d", "led")
-            .replace("relai", "relay")
-            .replace("rele", "relay")
-            .replace("geganti", "relay")
-            .replace("lampu", "led")
-            .replace("light", "led")
-            .replace("lights", "led")
-            .replace("suis", "relay")
-            .replace("switch", "relay")
-            .replace("satu", "1")
-            .replace("one", "1")
-            .replace("won", "1")
-            .replace("dua", "2")
-            .replace("two", "2")
-            .replace("too", "2")
-            .replace("to", "2")
-            .replace("tiga", "3")
-            .replace("three", "3")
-            .replace("tree", "3")
+            .replace(Regex("""\bswitch\s+on\b"""), "turn on")
+            .replace(Regex("""\bswitch\s+off\b"""), "turn off")
+            .replace(Regex("""\b(relays|relai|rele|geganti)\b"""), "relay")
+            .replace(Regex("""\b(lampu|lights|light|leds)\b"""), "led")
+            .replace(Regex("""\b(suis|switch)\b"""), "relay")
+            .replace(Regex("""\b(satu|one|won)\b"""), "1")
+            .replace(Regex("""\b(dua|two|too|to)\b"""), "2")
+            .replace(Regex("""\b(tiga|three|tree)\b"""), "3")
 
         text = text.replace(Regex("""\b(led|relay)(\d)\b"""), "$1 $2")
         return text.replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
@@ -156,11 +146,14 @@ object VoiceCommandParser {
             .trim()
     }
 
-    private fun detectMalay(normalizedBody: String, fallback: Boolean): Boolean {
-        val rawWords = normalizedBody.split(" ")
+    private fun detectMalay(rawOriginal: String, fallback: Boolean): Boolean {
+        val rawWords = rawOriginal.lowercase(Locale.ROOT)
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.isNotBlank() }
         val hasMalay = rawWords.any { it in malayTokens }
         if (hasMalay) return true
-        val englishTokens = setOf("turn", "switch", "open", "close", "enable", "disable", "check", "all", "everything")
+        val englishTokens = setOf("turn", "switch", "open", "close", "enable", "disable", "check", "all", "everything", "light", "lights", "relay")
         if (rawWords.any { it in englishTokens }) return false
         return fallback
     }

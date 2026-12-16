@@ -49,73 +49,6 @@ function categorizeFile(relPath: string): string {
   return 'Documentation';
 }
 
-function getStandaloneWorkflowYaml(): string {
-  return `name: Build Zer0 Smart Voice APK
-
-on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-jobs:
-  build-apk:
-    name: Build Android APK (Debug & Release)
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK and CMake
-        run: sdkmanager "ndk;26.3.11579264" "cmake;3.22.1"
-
-      - name: Setup Gradle 8.10.2
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Download Bundled SmolLM2-135M-Instruct Q4_K_M GGUF Model
-        run: |
-          mkdir -p app/src/main/assets/models
-          curl -fL --retry 3 -o app/src/main/assets/models/smollm2-135m-instruct-q4_k_m.gguf \\
-            "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf"
-
-      - name: Run Unit Tests
-        run: gradle testDebugUnitTest --no-daemon
-
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
-
-      - name: Build Release APK (Unsigned)
-        run: gradle assembleRelease --no-daemon
-
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Zer0-Smart-Voice-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-      - name: Upload Release Unsigned APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Zer0-Smart-Voice-Release-Unsigned-APK
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
-          if-no-files-found: ignore
-`;
-}
-
 async function startServer() {
   const app = express();
 
@@ -149,8 +82,9 @@ async function startServer() {
       for (const file of files) {
         zip.file(file.path, file.content);
       }
-      // Include standalone root GitHub Actions workflow so extracting into a new GitHub repo works immediately
-      zip.file('.github/workflows/build-apk.yml', getStandaloneWorkflowYaml());
+      if (fs.existsSync(WORKFLOW_PATH)) {
+        zip.file('.github/workflows/build-apk.yml', fs.readFileSync(WORKFLOW_PATH, 'utf-8'));
+      }
 
       const buffer = await zip.generateAsync({
         type: 'nodebuffer',

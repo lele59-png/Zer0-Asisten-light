@@ -2,7 +2,6 @@
 #include <android/log.h>
 #include <string>
 #include <vector>
-#include <cstring>
 
 #include "llama.h"
 
@@ -12,7 +11,7 @@
 
 struct LlamaEngineHandle {
     llama_model* model = nullptr;
-    llama_context* ctx = nullptr;
+    int threads = 4;
 };
 
 extern "C" {
@@ -40,22 +39,9 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeLoadModel(
         return 0L;
     }
 
-    llama_context_params ctxParams = llama_context_default_params();
-    ctxParams.n_ctx = 512;
-    ctxParams.n_batch = 256;
-    ctxParams.n_threads = nThreads > 0 ? nThreads : 4;
-    ctxParams.n_threads_batch = ctxParams.n_threads;
-
-    llama_context* ctx = llama_init_from_model(model, ctxParams);
-    if (!ctx) {
-        LOGE("Failed to create llama_context");
-        llama_model_free(model);
-        return 0L;
-    }
-
     auto* handle = new LlamaEngineHandle();
     handle->model = model;
-    handle->ctx = ctx;
+    handle->threads = nThreads > 0 ? nThreads : 4;
     LOGI("Loaded llama.cpp model successfully");
     return reinterpret_cast<jlong>(handle);
 }
@@ -70,7 +56,7 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeInferCommand(
 ) {
     if (jHandle == 0L) return env->NewStringUTF("");
     auto* handle = reinterpret_cast<LlamaEngineHandle*>(jHandle);
-    if (!handle->model || !handle->ctx) return env->NewStringUTF("");
+    if (!handle->model) return env->NewStringUTF("");
 
     const char* promptCStr = env->GetStringUTFChars(jPrompt, nullptr);
     if (!promptCStr) return env->NewStringUTF("");
@@ -79,7 +65,6 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeInferCommand(
 
     const llama_vocab* vocab = llama_model_get_vocab(handle->model);
 
-    // Tokenize prompt
     int nPromptTokens = -llama_tokenize(
         vocab,
         prompt.c_str(),
@@ -106,12 +91,22 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeInferCommand(
         return env->NewStringUTF("");
     }
 
-    // Clear KV cache before each short command inference
-    llama_kv_cache_clear(handle->ctx);
+    llama_context_params ctxParams = llama_context_default_params();
+    ctxParams.n_ctx = 384;
+    ctxParams.n_batch = 256;
+    ctxParams.n_threads = handle->threads;
+    ctxParams.n_threads_batch = handle->threads;
+
+    llama_context* ctx = llama_init_from_model(handle->model, ctxParams);
+    if (!ctx) {
+        LOGE("Failed to create llama_context");
+        return env->NewStringUTF("");
+    }
 
     llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(handle->ctx, batch) != 0) {
+    if (llama_decode(ctx, batch) != 0) {
         LOGE("llama_decode failed on prompt");
+        llama_free(ctx);
         return env->NewStringUTF("");
     }
 
@@ -123,7 +118,7 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeInferCommand(
     const int limit = maxTokens > 0 ? maxTokens : 16;
 
     for (int i = 0; i < limit; ++i) {
-        llama_token newToken = llama_sampler_sample(sampler, handle->ctx, -1);
+        llama_token newToken = llama_sampler_sample(sampler, ctx, -1);
         if (llama_vocab_is_eog(vocab, newToken)) {
             break;
         }
@@ -138,12 +133,13 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeInferCommand(
         }
 
         llama_batch nextBatch = llama_batch_get_one(&newToken, 1);
-        if (llama_decode(handle->ctx, nextBatch) != 0) {
+        if (llama_decode(ctx, nextBatch) != 0) {
             break;
         }
     }
 
     llama_sampler_free(sampler);
+    llama_free(ctx);
     return env->NewStringUTF(output.c_str());
 }
 
@@ -155,10 +151,6 @@ Java_com_zer0_smartvoice_llm_LlamaNativeBridge_nativeRelease(
 ) {
     if (jHandle == 0L) return;
     auto* handle = reinterpret_cast<LlamaEngineHandle*>(jHandle);
-    if (handle->ctx) {
-        llama_free(handle->ctx);
-        handle->ctx = nullptr;
-    }
     if (handle->model) {
         llama_model_free(handle->model);
         handle->model = nullptr;

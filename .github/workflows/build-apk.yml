@@ -12,13 +12,20 @@ jobs:
     name: Build Android APK (with llama.cpp & Bundled GGUF)
     runs-on: ubuntu-latest
 
-    defaults:
-      run:
-        working-directory: zer0-smart-voice-android
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Detect Android Project Directory
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            echo "ANDROID_DIR=." >> "$GITHUB_ENV"
+          elif [ -f "zer0-smart-voice-android/settings.gradle.kts" ]; then
+            echo "ANDROID_DIR=zer0-smart-voice-android" >> "$GITHUB_ENV"
+          else
+            echo "Error: settings.gradle.kts not found in root or zer0-smart-voice-android/"
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -26,17 +33,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install Android NDK and CMake
-        # Guna SDK yang sudah ada pada runner (tidak guna android-actions/setup-android,
-        # kerana ia cuba pasang paket "tools" yang sudah tidak wujud dan gagal).
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
-          echo "Using sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;26.3.11579264" "cmake;3.22.1"
+      - name: Setup Android SDK, NDK & CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;26.3.11579264
+            cmake;3.22.1
 
       - name: Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
@@ -45,30 +50,34 @@ jobs:
 
       - name: Download Bundled SmolLM2-135M-Instruct Q4_K_M GGUF Model
         run: |
-          mkdir -p app/src/main/assets/models
-          curl -fL --retry 3 -o app/src/main/assets/models/smollm2-135m-instruct-q4_k_m.gguf \
-            "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf"
-          ls -lh app/src/main/assets/models/smollm2-135m-instruct-q4_k_m.gguf
+          MODEL_DIR="${ANDROID_DIR}/app/src/main/assets/models"
+          MODEL_FILE="${MODEL_DIR}/smollm2-135m-instruct-q4_k_m.gguf"
+          mkdir -p "$MODEL_DIR"
+          if [ ! -f "$MODEL_FILE" ] || [ "$(stat -c%s "$MODEL_FILE")" -lt 10000000 ]; then
+            curl -fSL --retry 5 --retry-delay 3 -o "$MODEL_FILE" \
+              "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf"
+          fi
+          ls -lh "$MODEL_FILE"
 
       - name: Run Unit Tests
-        run: gradle testDebugUnitTest --no-daemon
+        run: gradle -p "$ANDROID_DIR" testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle -p "$ANDROID_DIR" assembleDebug --no-daemon --stacktrace
 
       - name: Build Release APK (Unsigned)
-        run: gradle assembleRelease --no-daemon
+        run: gradle -p "$ANDROID_DIR" assembleRelease --no-daemon --stacktrace
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Zer0-Smart-Voice-Debug-APK
-          path: zer0-smart-voice-android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.ANDROID_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Upload Release Unsigned APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Zer0-Smart-Voice-Release-Unsigned-APK
-          path: zer0-smart-voice-android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: ${{ env.ANDROID_DIR }}/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: ignore

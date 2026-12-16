@@ -51,7 +51,17 @@ jobs:
           ls -lh app/src/main/assets/models/smollm2-135m-instruct-q4_k_m.gguf
 
       - name: Run Unit Tests
-        run: gradle testDebugUnitTest --no-daemon
+        # Gradle gagal resolve dependency classpath AGP (kotlin-stdlib, asm, dll.) pada run sebelumnya.
+        # --refresh-dependencies buang cache "tidak dijumpai", dan retry menangani gangguan sementara.
+        run: |
+          for attempt in 1 2 3; do
+            if gradle testDebugUnitTest --no-daemon --refresh-dependencies; then
+              exit 0
+            fi
+            echo "Percubaan $attempt gagal, cuba semula dalam 60 saat..."
+            sleep 60
+          done
+          exit 1
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon

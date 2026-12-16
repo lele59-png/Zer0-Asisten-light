@@ -1,0 +1,602 @@
+package com.zer0.smartvoice.viewmodel
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.zer0.smartvoice.bluetooth.BluetoothSppManager
+import com.zer0.smartvoice.llm.LlamaCommandEngine
+import com.zer0.smartvoice.model.AppThemeMode
+import com.zer0.smartvoice.model.BluetoothDeviceInfo
+import com.zer0.smartvoice.model.BluetoothStatus
+import com.zer0.smartvoice.model.LlamaEngineStatus
+import com.zer0.smartvoice.model.LogDirection
+import com.zer0.smartvoice.model.LogEntry
+import com.zer0.smartvoice.model.MicStatus
+import com.zer0.smartvoice.model.SmartDeviceId
+import com.zer0.smartvoice.model.VoiceLanguage
+import com.zer0.smartvoice.voice.OfflineSpeechManager
+import com.zer0.smartvoice.voice.ParsedVoiceIntent
+import com.zer0.smartvoice.voice.VoiceCommandParser
+import com.zer0.smartvoice.voice.VoiceFeedbackManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class Zer0UiState(
+    val themeMode: AppThemeMode = AppThemeMode.DARK_CRIMSON,
+    val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO,
+    val wakeWordEnabled: Boolean = true,
+    val customWakeWord: String = VoiceCommandParser.DEFAULT_WAKE_WORD,
+    val ttsFeedbackEnabled: Boolean = true,
+    val autoReconnectEnabled: Boolean = true,
+    val useLlamaNlu: Boolean = true,
+    val llamaStatus: LlamaEngineStatus = LlamaEngineStatus.IDLE,
+    val bluetoothStatus: BluetoothStatus = BluetoothStatus.DISCONNECTED,
+    val reconnectAttempt: Int = 0,
+    val maxReconnectAttempts: Int = BluetoothSppManager.MAX_RECONNECT_ATTEMPTS,
+    val connectedDeviceName: String? = null,
+    val connectedDeviceAddress: String? = null,
+    val esp32ReadyBanner: String? = null,
+    val pairedDevices: List<BluetoothDeviceInfo> = emptyList(),
+    val micStatus: MicStatus = MicStatus.STOPPED,
+    val isListeningActive: Boolean = false,
+    val micRmsLevel: Float = 0f,
+    val lastTranscript: String = "",
+    val partialTranscript: String = "",
+    val deviceStates: Map<SmartDeviceId, Boolean> = SmartDeviceId.entries.associateWith { false },
+    val logs: List<LogEntry> = emptyList(),
+    val statusMessage: String? = null,
+    val showDevicePicker: Boolean = false
+)
+
+class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences("zer0_smart_voice_prefs", Context.MODE_PRIVATE)
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private var logCounter = 0L
+
+    private val initialTheme = runCatching {
+        AppThemeMode.valueOf(prefs.getString("theme_mode", AppThemeMode.DARK_CRIMSON.name)!!)
+    }.getOrDefault(AppThemeMode.DARK_CRIMSON)
+
+    private val initialLang = runCatching {
+        VoiceLanguage.valueOf(prefs.getString("voice_lang", VoiceLanguage.AUTO.name)!!)
+    }.getOrDefault(VoiceLanguage.AUTO)
+
+    private val initialWakeWord = prefs.getString(
+        "custom_wake_word",
+        VoiceCommandParser.DEFAULT_WAKE_WORD
+    )?.trim().orEmpty().ifEmpty { VoiceCommandParser.DEFAULT_WAKE_WORD }
+
+    private val _uiState = MutableStateFlow(
+        Zer0UiState(
+            themeMode = initialTheme,
+            voiceLanguage = initialLang,
+            wakeWordEnabled = prefs.getBoolean("wake_word_enabled", true),
+            customWakeWord = initialWakeWord,
+            ttsFeedbackEnabled = prefs.getBoolean("tts_enabled", true),
+            autoReconnectEnabled = prefs.getBoolean("auto_reconnect_enabled", true),
+            useLlamaNlu = prefs.getBoolean("use_llama_nlu", true)
+        )
+    )
+    val uiState: StateFlow<Zer0UiState> = _uiState.asStateFlow()
+
+    private val bluetoothManager: BluetoothSppManager
+    private val ttsManager: VoiceFeedbackManager
+    private val speechManager: OfflineSpeechManager
+    private val llamaEngine = LlamaCommandEngine(application)
+
+    private var waitingCommandAfterWake = false
+
+    init {
+        bluetoothManager = BluetoothSppManager(
+            context = application,
+            onStatusChanged = { status, name, address ->
+                _uiState.update { state ->
+                    state.copy(
+                        bluetoothStatus = status,
+                        connectedDeviceName = name,
+                        connectedDeviceAddress = address,
+                        esp32ReadyBanner = if (status == BluetoothStatus.CONNECTED) state.esp32ReadyBanner else null
+                    )
+                }
+                when (status) {
+                    BluetoothStatus.CONNECTED -> {
+                        if (!address.isNullOrBlank()) {
+                            prefs.edit().putString("last_bt_address", address).apply()
+                        }
+                        appendLog(LogDirection.SYSTEM, "Disambungkan ke $name ($address)")
+                        val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+                        speakIfEnabled(
+                            if (isMalay) "Bluetooth disambungkan ke $name" else "Bluetooth connected to $name",
+                            isMalay
+                        )
+                    }
+                    BluetoothStatus.DISCONNECTED -> {
+                        appendLog(LogDirection.SYSTEM, "Bluetooth terputus")
+                    }
+                    BluetoothStatus.CONNECTING -> {
+                        appendLog(LogDirection.SYSTEM, "Menyambung ke $name...")
+                    }
+                    BluetoothStatus.RECONNECTING -> {
+                        val attempt = _uiState.value.reconnectAttempt
+                        val max = _uiState.value.maxReconnectAttempts
+                        appendLog(LogDirection.SYSTEM, "Cuba sambung semula ke $name ($attempt/$max)...")
+                    }
+                    BluetoothStatus.ERROR -> {
+                        appendLog(LogDirection.SYSTEM, "Ralat sambungan Bluetooth")
+                    }
+                }
+            },
+            onReconnectProgress = { attempt, maxAttempts ->
+                _uiState.update {
+                    it.copy(reconnectAttempt = attempt, maxReconnectAttempts = maxAttempts)
+                }
+            },
+            onLineReceived = { line ->
+                handleEsp32Response(line)
+            },
+            onError = { message ->
+                _uiState.update { it.copy(statusMessage = message) }
+                appendLog(LogDirection.SYSTEM, message)
+            }
+        )
+        bluetoothManager.setAutoReconnectEnabled(_uiState.value.autoReconnectEnabled)
+
+        ttsManager = VoiceFeedbackManager(application) { isSpeaking ->
+            speechManager.onTtsSpeakingChanged(isSpeaking)
+        }
+
+        speechManager = OfflineSpeechManager(
+            context = application,
+            onMicStatusChanged = { status ->
+                _uiState.update { it.copy(micStatus = status) }
+            },
+            onRmsChanged = { rms ->
+                _uiState.update { it.copy(micRmsLevel = rms) }
+            },
+            onPartialTranscript = { partial ->
+                _uiState.update { it.copy(partialTranscript = partial) }
+            },
+            onFinalTranscript = { transcript ->
+                _uiState.update { it.copy(lastTranscript = transcript, partialTranscript = "") }
+                handleVoiceTranscript(transcript)
+            },
+            onErrorMessage = { message ->
+                _uiState.update { it.copy(statusMessage = message) }
+                appendLog(LogDirection.SYSTEM, message)
+            }
+        )
+
+        speechManager.setLanguage(initialLang)
+        speechManager.setWakeWordEnabled(_uiState.value.wakeWordEnabled)
+        speechManager.setCustomWakeWord(initialWakeWord)
+        refreshPairedDevices()
+        appendLog(LogDirection.SYSTEM, "Zer0 Smart Voice bersedia · Wake word: $initialWakeWord")
+
+        // Auto-connect to last ESP32 or paired Zer0-Voice on startup when enabled
+        if (_uiState.value.autoReconnectEnabled &&
+            bluetoothManager.hasRequiredPermissions() &&
+            bluetoothManager.isBluetoothAvailableAndEnabled()
+        ) {
+            val savedAddress = prefs.getString("last_bt_address", null)
+            if (!savedAddress.isNullOrBlank()) {
+                bluetoothManager.connectToAddress(savedAddress, isReconnectAttempt = false)
+            } else {
+                bluetoothManager.connectToPreferredZer0Device()
+            }
+        }
+
+        // Initialize bundled llama.cpp SmolLM2-135M GGUF model asynchronously
+        viewModelScope.launch {
+            _uiState.update { it.copy(llamaStatus = LlamaEngineStatus.LOADING) }
+            val resultStatus = llamaEngine.initialize()
+            _uiState.update { it.copy(llamaStatus = resultStatus) }
+            appendLog(
+                LogDirection.AI,
+                when (resultStatus) {
+                    LlamaEngineStatus.READY -> "llama.cpp (SmolLM2-135M Q4_K_M) sedia untuk arahan percakapan"
+                    LlamaEngineStatus.UNAVAILABLE -> "Enjin NLU ringan aktif (model GGUF belum ditemui)"
+                    else -> "Status AI: $resultStatus"
+                }
+            )
+        }
+    }
+
+    fun toggleTheme() {
+        val next = if (_uiState.value.themeMode == AppThemeMode.DARK_CRIMSON) {
+            AppThemeMode.LIGHT_EMERALD
+        } else {
+            AppThemeMode.DARK_CRIMSON
+        }
+        setTheme(next)
+    }
+
+    fun setTheme(mode: AppThemeMode) {
+        prefs.edit().putString("theme_mode", mode.name).apply()
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setVoiceLanguage(language: VoiceLanguage) {
+        prefs.edit().putString("voice_lang", language.name).apply()
+        _uiState.update { it.copy(voiceLanguage = language) }
+        speechManager.setLanguage(language)
+        appendLog(LogDirection.SYSTEM, "Bahasa suara: ${language.label}")
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("wake_word_enabled", enabled).apply()
+        waitingCommandAfterWake = false
+        _uiState.update { it.copy(wakeWordEnabled = enabled) }
+        speechManager.setWakeWordEnabled(enabled)
+        val wakeLabel = _uiState.value.customWakeWord
+        appendLog(
+            LogDirection.SYSTEM,
+            if (enabled) "Wake word '$wakeLabel' diaktifkan (aplikasi dibuka sahaja)" else "Mod arahan terus tanpa wake word"
+        )
+    }
+
+    fun updateCustomWakeWord(phrase: String) {
+        val cleaned = phrase.trim().replace(Regex("""\s+"""), " ")
+        val finalPhrase = cleaned.ifEmpty { VoiceCommandParser.DEFAULT_WAKE_WORD }
+        prefs.edit().putString("custom_wake_word", finalPhrase).apply()
+        waitingCommandAfterWake = false
+        _uiState.update { it.copy(customWakeWord = finalPhrase) }
+        speechManager.setCustomWakeWord(finalPhrase)
+        appendLog(LogDirection.SYSTEM, "Wake word dikemas kini kepada: '$finalPhrase'")
+    }
+
+    fun resetWakeWordToDefault() {
+        updateCustomWakeWord(VoiceCommandParser.DEFAULT_WAKE_WORD)
+    }
+
+    fun setTtsFeedbackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("tts_enabled", enabled).apply()
+        _uiState.update { it.copy(ttsFeedbackEnabled = enabled) }
+    }
+
+    fun setAutoReconnectEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_reconnect_enabled", enabled).apply()
+        _uiState.update { it.copy(autoReconnectEnabled = enabled) }
+        bluetoothManager.setAutoReconnectEnabled(enabled)
+        appendLog(
+            LogDirection.SYSTEM,
+            if (enabled) "Auto-Reconnect Bluetooth diaktifkan" else "Auto-Reconnect Bluetooth dimatikan"
+        )
+    }
+
+    fun setUseLlamaNlu(enabled: Boolean) {
+        prefs.edit().putBoolean("use_llama_nlu", enabled).apply()
+        _uiState.update { it.copy(useLlamaNlu = enabled) }
+        appendLog(
+            LogDirection.AI,
+            if (enabled) "llama.cpp NLU percakapan diaktifkan" else "llama.cpp NLU dimatikan (mod kata kunci sahaja)"
+        )
+    }
+
+    fun cancelAutoReconnect() {
+        bluetoothManager.cancelAutoReconnect()
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun refreshPairedDevices() {
+        val devices = bluetoothManager.getPairedDevices()
+        _uiState.update { it.copy(pairedDevices = devices) }
+    }
+
+    fun openDevicePicker() {
+        refreshPairedDevices()
+        _uiState.update { it.copy(showDevicePicker = true) }
+    }
+
+    fun closeDevicePicker() {
+        _uiState.update { it.copy(showDevicePicker = false) }
+    }
+
+    fun connectToDevice(device: BluetoothDeviceInfo) {
+        _uiState.update { it.copy(showDevicePicker = false, statusMessage = null) }
+        bluetoothManager.connectToAddress(device.address)
+    }
+
+    fun quickConnectZer0() {
+        refreshPairedDevices()
+        if (!bluetoothManager.isBluetoothAvailableAndEnabled()) {
+            _uiState.update { it.copy(statusMessage = "Sila hidupkan Bluetooth terlebih dahulu.") }
+            return
+        }
+        val connected = bluetoothManager.connectToPreferredZer0Device()
+        if (!connected) {
+            _uiState.update {
+                it.copy(
+                    showDevicePicker = true,
+                    statusMessage = "Peranti 'Zer0-Voice' tidak ditemui dalam senarai paired. Pilih peranti secara manual."
+                )
+            }
+        }
+    }
+
+    fun disconnectBluetooth() {
+        bluetoothManager.disconnect()
+    }
+
+    fun startListening(directCommand: Boolean = false) {
+        waitingCommandAfterWake = directCommand || !_uiState.value.wakeWordEnabled
+        _uiState.update { it.copy(isListeningActive = true, statusMessage = null) }
+        speechManager.startListening(directCommandMode = directCommand)
+        appendLog(
+            LogDirection.SYSTEM,
+            if (directCommand || !_uiState.value.wakeWordEnabled) {
+                "Mikrofon aktif — sebut arahan sekarang"
+            } else {
+                "Mikrofon aktif — sebut '${_uiState.value.customWakeWord}' untuk mula"
+            }
+        )
+    }
+
+    fun stopListening() {
+        waitingCommandAfterWake = false
+        _uiState.update { it.copy(isListeningActive = false, partialTranscript = "") }
+        speechManager.stopListening()
+        appendLog(LogDirection.SYSTEM, "Mikrofon dihentikan")
+    }
+
+    fun toggleListening() {
+        if (_uiState.value.isListeningActive) {
+            stopListening()
+        } else {
+            startListening(directCommand = false)
+        }
+    }
+
+    fun onAppForegrounded() {
+        speechManager.onAppForegrounded()
+    }
+
+    fun onAppBackgrounded() {
+        waitingCommandAfterWake = false
+        speechManager.onAppBackgrounded()
+    }
+
+    fun toggleDevice(device: SmartDeviceId) {
+        val current = _uiState.value.deviceStates[device] ?: false
+        setDeviceState(device, !current, spokenFeedback = false, isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH)
+    }
+
+    fun setAllDevices(turnOn: Boolean) {
+        val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+        executeDeviceCommands(SmartDeviceId.entries.toList(), turnOn, isMalay, spokenFeedback = true)
+    }
+
+    fun sendPing() {
+        sendRawCommand("PING")
+    }
+
+    fun sendStatusQuery() {
+        sendRawCommand("STATUS")
+    }
+
+    fun sendRawCommand(command: String) {
+        val clean = command.trim().uppercase(Locale.ROOT)
+        if (clean.isEmpty()) return
+        val sent = bluetoothManager.sendCommand(clean)
+        if (sent) {
+            appendLog(LogDirection.TX, clean)
+        } else {
+            _uiState.update {
+                it.copy(statusMessage = "Bluetooth belum disambungkan ke ESP32 Zer0-Voice.")
+            }
+            appendLog(LogDirection.SYSTEM, "TX gagal (tidak bersambung): $clean")
+        }
+    }
+
+    private fun handleVoiceTranscript(transcript: String) {
+        appendLog(LogDirection.VOICE, "\"$transcript\"")
+        val preferMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+        val customWake = _uiState.value.customWakeWord
+        val wakeRequired = _uiState.value.wakeWordEnabled && !waitingCommandAfterWake
+        val hasWake = VoiceCommandParser.containsWakeWord(transcript, customWake)
+
+        if (wakeRequired && !hasWake) {
+            speechManager.exitCommandWindowToWakeWord()
+            return
+        }
+
+        viewModelScope.launch {
+            val (intent, inferredByLlama) = llamaEngine.interpretConversationalSpeech(
+                rawUtterance = transcript,
+                preferMalay = preferMalay,
+                customWakeWord = customWake,
+                useLlamaModel = _uiState.value.useLlamaNlu
+            )
+
+            if (inferredByLlama) {
+                appendLog(LogDirection.AI, "llama.cpp mengenal pasti arahan daripada percakapan")
+            }
+
+            when (intent) {
+                is ParsedVoiceIntent.WakeWordOnly -> {
+                    waitingCommandAfterWake = true
+                    ttsManager.playWakeChime()
+                    speechManager.enterCommandWindow()
+                    val prompt = if (preferMalay) "Ya, saya dengar" else "Yes, listening"
+                    speakIfEnabled(prompt, preferMalay)
+                }
+
+                is ParsedVoiceIntent.DeviceControl -> {
+                    waitingCommandAfterWake = false
+                    ttsManager.playCommandSuccessBeep()
+                    executeDeviceCommands(
+                        targets = intent.targets,
+                        turnOn = intent.turnOn,
+                        isMalay = intent.isMalay,
+                        spokenFeedback = true
+                    )
+                    speechManager.exitCommandWindowToWakeWord()
+                }
+
+                is ParsedVoiceIntent.SystemCommand -> {
+                    waitingCommandAfterWake = false
+                    ttsManager.playCommandSuccessBeep()
+                    val sent = bluetoothManager.sendCommand(intent.command)
+                    if (sent) {
+                        appendLog(LogDirection.TX, intent.command)
+                        val msg = when (intent.command) {
+                            "PING" -> if (intent.isMalay) "Menghantar ping ke ESP32" else "Sending ping to ESP32"
+                            else -> if (intent.isMalay) "Menyemak status peranti" else "Checking device status"
+                        }
+                        speakIfEnabled(msg, intent.isMalay)
+                    } else {
+                        val err = if (intent.isMalay) "Bluetooth belum disambungkan" else "Bluetooth is not connected"
+                        _uiState.update { it.copy(statusMessage = err) }
+                        speakIfEnabled(err, intent.isMalay)
+                    }
+                    speechManager.exitCommandWindowToWakeWord()
+                }
+
+                is ParsedVoiceIntent.Unrecognized -> {
+                    waitingCommandAfterWake = false
+                    val msg = if (intent.isMalay) {
+                        "Maaf, arahan tidak difahami"
+                    } else {
+                        "Sorry, command not recognized"
+                    }
+                    speakIfEnabled(msg, intent.isMalay)
+                    speechManager.exitCommandWindowToWakeWord()
+                }
+            }
+        }
+    }
+
+    private fun setDeviceState(
+        device: SmartDeviceId,
+        turnOn: Boolean,
+        spokenFeedback: Boolean,
+        isMalay: Boolean
+    ) {
+        executeDeviceCommands(listOf(device), turnOn, isMalay, spokenFeedback)
+    }
+
+    private fun executeDeviceCommands(
+        targets: List<SmartDeviceId>,
+        turnOn: Boolean,
+        isMalay: Boolean,
+        spokenFeedback: Boolean
+    ) {
+        if (_uiState.value.bluetoothStatus != BluetoothStatus.CONNECTED) {
+            val err = if (isMalay) {
+                "Bluetooth belum disambungkan ke Zer0-Voice"
+            } else {
+                "Bluetooth is not connected to Zer0-Voice"
+            }
+            _uiState.update { it.copy(statusMessage = err) }
+            if (spokenFeedback) speakIfEnabled(err, isMalay)
+            return
+        }
+
+        val actionStr = if (turnOn) "ON" else "OFF"
+        viewModelScope.launch {
+            targets.forEachIndexed { idx, device ->
+                val cmd = "${device.protocolKey}:$actionStr"
+                if (bluetoothManager.sendCommand(cmd)) {
+                    appendLog(LogDirection.TX, cmd)
+                }
+                if (idx < targets.lastIndex) {
+                    delay(65L)
+                }
+            }
+        }
+
+        if (spokenFeedback) {
+            val feedback = buildFeedbackPhrase(targets, turnOn, isMalay)
+            speakIfEnabled(feedback, isMalay)
+        }
+    }
+
+    private fun buildFeedbackPhrase(
+        targets: List<SmartDeviceId>,
+        turnOn: Boolean,
+        isMalay: Boolean
+    ): String {
+        if (targets.size == SmartDeviceId.entries.size) {
+            return if (isMalay) {
+                if (turnOn) "Semua peranti dihidupkan" else "Semua peranti dimatikan"
+            } else {
+                if (turnOn) "All devices turned on" else "All devices turned off"
+            }
+        }
+        val names = targets.joinToString(", ") { if (isMalay) it.malayName else it.englishName }
+        return if (isMalay) {
+            if (turnOn) "$names dihidupkan" else "$names dimatikan"
+        } else {
+            if (turnOn) "$names turned on" else "$names turned off"
+        }
+    }
+
+    private fun handleEsp32Response(line: String) {
+        appendLog(LogDirection.RX, line)
+        val upper = line.trim().uppercase(Locale.ROOT)
+        when {
+            upper == "PONG" -> {
+                _uiState.update { it.copy(esp32ReadyBanner = "ESP32 PONG diterima") }
+            }
+
+            upper == "ZER0-VOICE:READY" -> {
+                _uiState.update { it.copy(esp32ReadyBanner = "Zer0-Voice:READY") }
+            }
+
+            upper.startsWith("ERROR:") -> {
+                _uiState.update { it.copy(statusMessage = "ESP32 $upper") }
+            }
+
+            upper.contains(":") -> {
+                val parts = upper.split(":", limit = 2)
+                val device = SmartDeviceId.fromProtocolKey(parts[0])
+                val stateStr = parts.getOrNull(1)
+                if (device != null && (stateStr == "ON" || stateStr == "OFF")) {
+                    val isOn = stateStr == "ON"
+                    _uiState.update { state ->
+                        val updatedMap = state.deviceStates.toMutableMap()
+                        updatedMap[device] = isOn
+                        state.copy(deviceStates = updatedMap)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun speakIfEnabled(message: String, isMalay: Boolean) {
+        if (_uiState.value.ttsFeedbackEnabled) {
+            ttsManager.speak(message, isMalay)
+        }
+    }
+
+    private fun appendLog(direction: LogDirection, message: String) {
+        val entry = LogEntry(
+            id = ++logCounter,
+            timestamp = timeFormat.format(Date()),
+            direction = direction,
+            message = message
+        )
+        _uiState.update { state ->
+            state.copy(logs = (listOf(entry) + state.logs).take(60))
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        speechManager.release()
+        ttsManager.release()
+        bluetoothManager.release()
+        llamaEngine.release()
+    }
+}

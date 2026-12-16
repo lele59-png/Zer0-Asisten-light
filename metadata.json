@@ -1,0 +1,8 @@
+{
+  "name": "Zer0 Smart Voice Studio",
+  "description": "Complete Android Studio project, GitHub Actions APK workflow, and interactive ESP32 Bluetooth voice simulator for Zer0 Smart Voice.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": []
+}

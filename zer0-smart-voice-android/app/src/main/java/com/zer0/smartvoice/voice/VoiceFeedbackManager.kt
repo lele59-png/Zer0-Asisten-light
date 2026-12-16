@@ -11,7 +11,8 @@ import java.util.UUID
 
 class VoiceFeedbackManager(
     context: Context,
-    private val onSpeakingStateChanged: (Boolean) -> Unit
+    private val onSpeakingStateChanged: (Boolean) -> Unit,
+    private val onLanguagesChecked: (msReady: Boolean, enReady: Boolean) -> Unit = { _, _ -> }
 ) : TextToSpeech.OnInitListener {
 
     private val appContext = context.applicationContext
@@ -43,7 +44,18 @@ class VoiceFeedbackManager(
                     onSpeakingStateChanged(false)
                 }
             })
+            checkAvailableLanguages()
         }
+    }
+
+    fun checkAvailableLanguages() {
+        if (!isReady) return
+        val engine = tts ?: return
+        val msCode = runCatching { engine.isLanguageAvailable(Locale("ms", "MY")) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        val enCode = runCatching { engine.isLanguageAvailable(Locale.US) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        val msOk = msCode >= TextToSpeech.LANG_AVAILABLE
+        val enOk = enCode >= TextToSpeech.LANG_AVAILABLE
+        onLanguagesChecked(msOk, enOk)
     }
 
     fun playWakeChime() {

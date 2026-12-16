@@ -19,6 +19,7 @@ import com.zer0.smartvoice.voice.OfflineSpeechManager
 import com.zer0.smartvoice.voice.ParsedVoiceIntent
 import com.zer0.smartvoice.voice.VoiceCommandParser
 import com.zer0.smartvoice.voice.VoiceFeedbackManager
+import com.zer0.smartvoice.voice.VoicePackHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,10 @@ data class Zer0UiState(
     val wakeWordEnabled: Boolean = true,
     val customWakeWord: String = VoiceCommandParser.DEFAULT_WAKE_WORD,
     val ttsFeedbackEnabled: Boolean = true,
+    val preferOfflineSpeech: Boolean = true,
+    val missingVoicePackLocale: String? = null,
+    val isTtsMalayReady: Boolean = false,
+    val isTtsEnglishReady: Boolean = false,
     val autoReconnectEnabled: Boolean = true,
     val useLlamaNlu: Boolean = true,
     val llamaStatus: LlamaEngineStatus = LlamaEngineStatus.IDLE,
@@ -82,6 +87,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
             wakeWordEnabled = prefs.getBoolean("wake_word_enabled", true),
             customWakeWord = initialWakeWord,
             ttsFeedbackEnabled = prefs.getBoolean("tts_enabled", true),
+            preferOfflineSpeech = prefs.getBoolean("prefer_offline_speech", true),
             autoReconnectEnabled = prefs.getBoolean("auto_reconnect_enabled", true),
             useLlamaNlu = prefs.getBoolean("use_llama_nlu", true)
         )
@@ -150,9 +156,17 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         )
         bluetoothManager.setAutoReconnectEnabled(_uiState.value.autoReconnectEnabled)
 
-        ttsManager = VoiceFeedbackManager(application) { isSpeaking ->
-            speechManager.onTtsSpeakingChanged(isSpeaking)
-        }
+        ttsManager = VoiceFeedbackManager(
+            context = application,
+            onSpeakingStateChanged = { isSpeaking ->
+                speechManager.onTtsSpeakingChanged(isSpeaking)
+            },
+            onLanguagesChecked = { msReady, enReady ->
+                _uiState.update {
+                    it.copy(isTtsMalayReady = msReady, isTtsEnglishReady = enReady)
+                }
+            }
+        )
 
         speechManager = OfflineSpeechManager(
             context = application,
@@ -172,11 +186,15 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
             onErrorMessage = { message ->
                 _uiState.update { it.copy(statusMessage = message) }
                 appendLog(LogDirection.SYSTEM, message)
+            },
+            onMissingOfflinePack = { localeTag ->
+                _uiState.update { it.copy(missingVoicePackLocale = localeTag) }
             }
         )
 
         speechManager.setLanguage(initialLang)
         speechManager.setWakeWordEnabled(_uiState.value.wakeWordEnabled)
+        speechManager.setPreferOffline(_uiState.value.preferOfflineSpeech)
         speechManager.setCustomWakeWord(initialWakeWord)
         refreshPairedDevices()
         appendLog(LogDirection.SYSTEM, "Zer0 Smart Voice bersedia · Wake word: $initialWakeWord")
@@ -272,6 +290,43 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun setPreferOfflineSpeech(enabled: Boolean) {
+        prefs.edit().putBoolean("prefer_offline_speech", enabled).apply()
+        _uiState.update { it.copy(preferOfflineSpeech = enabled, missingVoicePackLocale = null) }
+        speechManager.setPreferOffline(enabled)
+        appendLog(
+            LogDirection.SYSTEM,
+            if (enabled) "Mod pengecaman suara: Offline sahaja" else "Mod pengecaman suara: Hibrid (Automatik)"
+        )
+    }
+
+    fun enableHybridAndListen() {
+        setPreferOfflineSpeech(false)
+        _uiState.update { it.copy(statusMessage = null, missingVoicePackLocale = null) }
+        startListening(directCommand = false)
+    }
+
+    fun installVoicePack(localeTag: String) {
+        val opened = VoicePackHelper.openOfflineSpeechPackInstaller(getApplication(), localeTag)
+        val label = if (localeTag.startsWith("ms", ignoreCase = true)) "Bahasa Melayu (ms-MY)" else "English (en-US)"
+        appendLog(
+            LogDirection.SYSTEM,
+            if (opened) {
+                "Membuka pemasang pek suara $label..."
+            } else {
+                "Sila buka Tetapan Telefon > Pengiktirafan Suara untuk pasang pek $label."
+            }
+        )
+    }
+
+    fun installTtsVoiceData() {
+        val opened = VoicePackHelper.openTtsVoiceDataInstaller(getApplication())
+        appendLog(
+            LogDirection.SYSTEM,
+            if (opened) "Membuka pemasang data suara TTS (ms-MY / en-US)..." else "Tetapan TTS tidak ditemui."
+        )
+    }
+
     fun setUseLlamaNlu(enabled: Boolean) {
         prefs.edit().putBoolean("use_llama_nlu", enabled).apply()
         _uiState.update { it.copy(useLlamaNlu = enabled) }
@@ -286,7 +341,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearStatusMessage() {
-        _uiState.update { it.copy(statusMessage = null) }
+        _uiState.update { it.copy(statusMessage = null, missingVoicePackLocale = null) }
     }
 
     fun refreshPairedDevices() {
@@ -359,6 +414,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        ttsManager.checkAvailableLanguages()
         speechManager.onAppForegrounded()
     }
 

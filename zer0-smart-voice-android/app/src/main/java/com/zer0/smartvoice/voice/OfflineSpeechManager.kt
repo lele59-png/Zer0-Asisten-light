@@ -20,7 +20,8 @@ class OfflineSpeechManager(
     private val onRmsChanged: (Float) -> Unit,
     private val onPartialTranscript: (String) -> Unit,
     private val onFinalTranscript: (String) -> Unit,
-    private val onErrorMessage: (String) -> Unit
+    private val onErrorMessage: (String) -> Unit,
+    private val onMissingOfflinePack: (String) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -28,6 +29,7 @@ class OfflineSpeechManager(
 
     private var isListeningRequested = false
     private var isWakeWordEnabled = true
+    private var preferOfflineSpeech = true
     private var customWakeWord: String = VoiceCommandParser.DEFAULT_WAKE_WORD
     private var isAppInForeground = true
     private var isTtsSpeaking = false
@@ -78,6 +80,14 @@ class OfflineSpeechManager(
         }
         if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
             isInCommandWindow = !enabled
+            restartRecognition(delayMs = 120L)
+        }
+    }
+
+    fun setPreferOffline(enabled: Boolean) {
+        preferOfflineSpeech = enabled
+        fallbackAttempted = false
+        if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
             restartRecognition(delayMs = 120L)
         }
     }
@@ -239,12 +249,13 @@ class OfflineSpeechManager(
 
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                     SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                        if (!fallbackAttempted) {
+                        if (!fallbackAttempted && selectedLanguage == VoiceLanguage.AUTO) {
                             fallbackAttempted = true
                             activeLocaleTag = if (activeLocaleTag == "ms-MY") "en-US" else "ms-MY"
                             restartRecognition(delayMs = 200L)
                         } else {
-                            onErrorMessage("Pek suara offline ($activeLocaleTag) tidak dipasang pada peranti.")
+                            onMissingOfflinePack(activeLocaleTag)
+                            onErrorMessage("Pek suara offline ($activeLocaleTag) belum dipasang pada peranti.")
                             stopListening()
                         }
                     }
@@ -301,7 +312,7 @@ class OfflineSpeechManager(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLocaleTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLocaleTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOfflineSpeech)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)

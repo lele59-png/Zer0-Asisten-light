@@ -14,16 +14,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +35,7 @@ import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -96,6 +96,8 @@ fun Zer0DashboardScreen(
     onLanguageSelected: (VoiceLanguage) -> Unit,
     onWakeWordToggled: (Boolean) -> Unit,
     onTtsFeedbackToggled: (Boolean) -> Unit,
+    onInstallVoicePack: (String) -> Unit,
+    onEnableHybridAndListen: () -> Unit,
     onToggleDevice: (SmartDeviceId) -> Unit,
     onSetAllDevices: (Boolean) -> Unit,
     onSendPing: () -> Unit,
@@ -114,8 +116,10 @@ fun Zer0DashboardScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -151,9 +155,9 @@ fun Zer0DashboardScreen(
                         border = BorderStroke(1.dp, palette.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 imageVector = if (state.themeMode == AppThemeMode.DARK_CRIMSON) {
@@ -163,14 +167,15 @@ fun Zer0DashboardScreen(
                                 },
                                 contentDescription = "Tukar Tema",
                                 tint = palette.accent,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = if (state.themeMode == AppThemeMode.DARK_CRIMSON) "Putih-Hijau" else "Hitam-Merah",
                                 color = palette.textPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -201,19 +206,24 @@ fun Zer0DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .navigationBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                )
         ) {
-            val isWideScreen = maxWidth >= 640.dp
-            val deviceChunks = if (isWideScreen) {
-                SmartDeviceId.entries.chunked(2)
-            } else {
-                SmartDeviceId.entries.map { listOf(it) }
+            val horizontalPad = if (maxWidth < 400.dp) 8.dp else 12.dp
+            val deviceChunks: List<List<SmartDeviceId>> = when {
+                maxWidth >= 720.dp -> listOf(
+                    listOf(SmartDeviceId.LED1, SmartDeviceId.LED2, SmartDeviceId.LED3),
+                    listOf(SmartDeviceId.RELAY1, SmartDeviceId.RELAY2)
+                )
+                maxWidth >= 520.dp -> SmartDeviceId.entries.chunked(2)
+                else -> SmartDeviceId.entries.map { listOf(it) }
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
             if (!state.statusMessage.isNullOrBlank()) {
                 item {
@@ -222,21 +232,71 @@ fun Zer0DashboardScreen(
                         color = palette.accentMuted,
                         border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f))
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = state.statusMessage,
-                                color = palette.textPrimary,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onDismissBanner) {
-                                Text("Tutup", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = state.statusMessage,
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onDismissBanner) {
+                                    Text("Tutup", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            if (state.missingVoicePackLocale != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onInstallVoicePack("ms-MY") },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = palette.onAccent
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Pasang MS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Button(
+                                        onClick = { onInstallVoicePack("en-US") },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = palette.onAccent
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Pasang ENG", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onEnableHybridAndListen,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, palette.accent),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Mod Biasa", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                     }
@@ -264,7 +324,8 @@ fun Zer0DashboardScreen(
                     onDirectCommandListen = onDirectCommandListen,
                     onLanguageSelected = onLanguageSelected,
                     onWakeWordToggled = onWakeWordToggled,
-                    onTtsFeedbackToggled = onTtsFeedbackToggled
+                    onTtsFeedbackToggled = onTtsFeedbackToggled,
+                    onInstallVoicePack = onInstallVoicePack
                 )
             }
 
@@ -275,45 +336,49 @@ fun Zer0DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
                             text = "Kawalan Peranti ESP32",
                             style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         val activeCount = state.deviceStates.values.count { it }
                         Text(
                             text = "$activeCount daripada ${SmartDeviceId.entries.size} peranti aktif",
                             fontSize = 12.sp,
-                            color = palette.textSecondary
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = { onSetAllDevices(true) },
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, palette.border),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("Semua ON", fontSize = 12.sp, color = palette.textPrimary)
+                            Text("Semua ON", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onSetAllDevices(false) },
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, palette.border),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("Semua OFF", fontSize = 12.sp, color = palette.textSecondary)
+                            Text("Semua OFF", fontSize = 11.sp, color = palette.textSecondary, maxLines = 1)
                         }
                     }
                 }
             }
 
-            // 4. Individual Device Rows (adaptive 1-col on phone, 2-col on tablet/landscape)
+            // 4. Individual Device Rows (adaptive 1/2/3-col with zero empty side slots)
             items(deviceChunks) { rowDevices ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     rowDevices.forEach { device ->
                         val isOn = state.deviceStates[device] ?: false
@@ -324,9 +389,6 @@ fun Zer0DashboardScreen(
                                 onToggle = { onToggleDevice(device) }
                             )
                         }
-                    }
-                    if (isWideScreen && rowDevices.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -355,7 +417,7 @@ fun Zer0DashboardScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(16.dp)) }
+            item { Spacer(modifier = Modifier.height(12.dp)) }
         }
         }
     }
@@ -506,22 +568,31 @@ private fun BluetoothStatusCard(
                                 containerColor = palette.accent,
                                 contentColor = palette.onAccent
                             ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1.3f)
                         ) {
                             Text(
                                 text = if (isConnecting) "Menyambung..." else "Sambung Zer0-Voice",
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         OutlinedButton(
                             onClick = onOpenPicker,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, palette.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Pilih Peranti", fontSize = 12.sp, color = palette.textPrimary, maxLines = 1)
+                            Text(
+                                text = "Pilih Peranti",
+                                fontSize = 12.sp,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -537,7 +608,8 @@ private fun VoiceControlCard(
     onDirectCommandListen: () -> Unit,
     onLanguageSelected: (VoiceLanguage) -> Unit,
     onWakeWordToggled: (Boolean) -> Unit,
-    onTtsFeedbackToggled: (Boolean) -> Unit
+    onTtsFeedbackToggled: (Boolean) -> Unit,
+    onInstallVoicePack: (String) -> Unit
 ) {
     val palette = LocalZer0Palette.current
     val animatedRms by animateFloatAsState(targetValue = state.micRmsLevel, label = "rms")
@@ -642,6 +714,7 @@ private fun VoiceControlCard(
                         contentColor = if (state.isListeningActive) palette.accent else palette.onAccent
                     ),
                     border = if (state.isListeningActive) BorderStroke(1.dp, palette.accent) else null,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1.4f)
                         .height(48.dp)
@@ -651,12 +724,13 @@ private fun VoiceControlCard(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (state.isListeningActive) "Stop Listening" else "Start Listening",
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        maxLines = 1
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -665,6 +739,7 @@ private fun VoiceControlCard(
                         onClick = onDirectCommandListen,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -674,7 +749,8 @@ private fun VoiceControlCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.textPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -710,6 +786,60 @@ private fun VoiceControlCard(
                             )
                         }
                     }
+                }
+            }
+
+            // Install Offline Voice Pack Buttons (ms-MY & en-US)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onInstallVoicePack("ms-MY") },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (state.isTtsMalayReady) "Pasang Pek MS (Sedia)" else "Pasang Pek MS",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onInstallVoicePack("en-US") },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (state.isTtsEnglishReady) "Pasang Pek ENG (Sedia)" else "Pasang Pek ENG",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -803,17 +933,18 @@ private fun DeviceControlRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isOn) palette.accent else palette.surfaceElevated),
                     contentAlignment = Alignment.Center
@@ -821,36 +952,43 @@ private fun DeviceControlRow(
                     Icon(
                         imageVector = if (device.isRelay) Icons.Rounded.Bolt else Icons.Rounded.Lightbulb,
                         contentDescription = device.displayName,
-                        tint = if (isOn) palette.onAccent else palette.textSecondary
+                        tint = if (isOn) palette.onAccent else palette.textSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = device.displayName,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
-                        color = palette.textPrimary
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${device.malayName} · GPIO ${device.gpioPin} · ${device.protocolKey}:${if (isOn) "ON" else "OFF"}",
-                        fontSize = 12.sp,
+                        text = "${device.malayName} · GPIO ${device.gpioPin}",
+                        fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = palette.textSecondary
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
             Row(
+                modifier = Modifier.padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = if (isOn) "ON" else "OFF",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    color = if (isOn) palette.accent else palette.textSecondary
+                    color = if (isOn) palette.accent else palette.textSecondary,
+                    maxLines = 1
                 )
                 Icon(
                     imageVector = Icons.Rounded.PowerSettingsNew,

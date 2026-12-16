@@ -57,6 +57,14 @@ class MainActivity : ComponentActivity() {
                             android.graphics.Color.TRANSPARENT,
                             android.graphics.Color.TRANSPARENT
                         )
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
                     }
                 )
             }
@@ -112,6 +120,9 @@ class MainActivity : ComponentActivity() {
                         onResetWakeWord = viewModel::resetWakeWordToDefault,
                         onWakeWordToggled = viewModel::setWakeWordEnabled,
                         onTtsFeedbackToggled = viewModel::setTtsFeedbackEnabled,
+                        onPreferOfflineToggled = viewModel::setPreferOfflineSpeech,
+                        onInstallVoicePack = viewModel::installVoicePack,
+                        onInstallTtsData = viewModel::installTtsVoiceData,
                         onAutoReconnectToggled = viewModel::setAutoReconnectEnabled,
                         onUseLlamaNluToggled = viewModel::setUseLlamaNlu,
                         onLanguageSelected = viewModel::setVoiceLanguage,
@@ -161,6 +172,8 @@ class MainActivity : ComponentActivity() {
                         onLanguageSelected = viewModel::setVoiceLanguage,
                         onWakeWordToggled = viewModel::setWakeWordEnabled,
                         onTtsFeedbackToggled = viewModel::setTtsFeedbackEnabled,
+                        onInstallVoicePack = viewModel::installVoicePack,
+                        onEnableHybridAndListen = viewModel::enableHybridAndListen,
                         onToggleDevice = viewModel::toggleDevice,
                         onSetAllDevices = viewModel::setAllDevices,
                         onSendPing = viewModel::sendPing,

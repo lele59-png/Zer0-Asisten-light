@@ -49,6 +49,21 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Download llama.cpp b4850 Source
+        run: |
+          CPP_DIR="${ANDROID_DIR}/app/src/main/cpp"
+          LLAMA_DIR="${CPP_DIR}/llama.cpp"
+          if [ ! -f "${LLAMA_DIR}/CMakeLists.txt" ]; then
+            rm -rf "$LLAMA_DIR" /tmp/llama-b4850.tar.gz /tmp/llama.cpp-b4850
+            curl -fSL --retry 5 --retry-delay 3 -o /tmp/llama-b4850.tar.gz \
+              "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b4850.tar.gz"
+            tar -xzf /tmp/llama-b4850.tar.gz -C /tmp
+            mv /tmp/llama.cpp-b4850 "$LLAMA_DIR"
+            rm -f /tmp/llama-b4850.tar.gz
+          fi
+          test -f "${LLAMA_DIR}/CMakeLists.txt"
+          ls -ld "$LLAMA_DIR"
+
       - name: Download Bundled SmolLM2-135M-Instruct Q4_K_M GGUF Model
         run: |
           MODEL_DIR="${ANDROID_DIR}/app/src/main/assets/models"

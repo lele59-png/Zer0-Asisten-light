@@ -26,11 +26,17 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK and CMake
-        run: sdkmanager "ndk;26.3.11579264" "cmake;3.22.1"
+        # Guna SDK yang sudah ada pada runner (tidak guna android-actions/setup-android,
+        # kerana ia cuba pasang paket "tools" yang sudah tidak wujud dan gagal).
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "ndk;26.3.11579264" "cmake;3.22.1"
 
       - name: Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4

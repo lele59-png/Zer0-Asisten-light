@@ -75,3 +75,25 @@ enum class LogDirection {
     AI,
     SYSTEM
 }
+
+data class ScheduleRule(
+    val id: String,
+    val targetKey: String, // "LED1", "LED2", "LED3", "RELAY1", "RELAY2", or "ALL"
+    val turnOn: Boolean,
+    val hour: Int,
+    val minute: Int,
+    val enabled: Boolean = true,
+    val repeatDaily: Boolean = true,
+    val lastTriggeredDateKey: String = ""
+) {
+    val formattedTime: String
+        get() = "%02d:%02d".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+
+    val targetDisplayName: String
+        get() = if (targetKey.equals("ALL", ignoreCase = true)) {
+            "Semua Peranti"
+        } else {
+            SmartDeviceId.fromProtocolKey(targetKey)?.displayName ?: targetKey
+        }
+}
+

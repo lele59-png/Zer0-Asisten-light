@@ -4,16 +4,19 @@ import {
   BluetoothConnected,
   Bolt,
   Check,
+  Clock,
   Download,
   Lightbulb,
   Mic,
   MicOff,
   Moon,
+  Plus,
   Power,
   RotateCcw,
   Send,
   Settings,
   Sun,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -36,6 +39,16 @@ interface SimLogItem {
   time: string;
   dir: 'TX' | 'RX' | 'VOICE' | 'AI' | 'SYS';
   text: string;
+}
+
+interface SimScheduleRule {
+  id: string;
+  target: DeviceKey | 'ALL';
+  turnOn: boolean;
+  time: string; // "HH:MM"
+  enabled: boolean;
+  repeatDaily: boolean;
+  lastTriggeredKey?: string;
 }
 
 interface SpeechRecognitionInstance {
@@ -92,6 +105,25 @@ export default function App() {
     { id: 2, time: '00:00:01', dir: 'TX', text: 'STATUS' },
     { id: 3, time: '00:00:01', dir: 'RX', text: 'Zer0-Voice:READY' },
   ]);
+  const [schedules, setSchedules] = useState<SimScheduleRule[]>(() => {
+    try {
+      const raw = localStorage.getItem('zer0_sim_schedules');
+      return raw ? (JSON.parse(raw) as SimScheduleRule[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [scheduleTarget, setScheduleTarget] = useState<DeviceKey | 'ALL'>('LED1');
+  const [scheduleTurnOn, setScheduleTurnOn] = useState(true);
+  const [scheduleTime, setScheduleTime] = useState(() => {
+    const d = new Date(Date.now() + 60_000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
+  const [scheduleRepeatDaily, setScheduleRepeatDaily] = useState(true);
+  const [clockDisplay, setClockDisplay] = useState(() => {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
 
   const logIdRef = useRef(3);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -127,6 +159,62 @@ export default function App() {
       webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
     };
     setSpeechSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+  }, []);
+
+  const schedulesRef = useRef(schedules);
+  const firedScheduleKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    schedulesRef.current = schedules;
+    try {
+      localStorage.setItem('zer0_sim_schedules', JSON.stringify(schedules));
+    } catch {}
+  }, [schedules]);
+
+  useEffect(() => {
+    const checkSchedules = () => {
+      const now = new Date();
+      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const dateMinuteKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}-${hhmm}`;
+      setClockDisplay(hhmm);
+
+      const current = schedulesRef.current;
+      const due = current.filter(
+        (rule) =>
+          rule.enabled &&
+          rule.time === hhmm &&
+          rule.lastTriggeredKey !== dateMinuteKey &&
+          !firedScheduleKeysRef.current.has(`${rule.id}:${dateMinuteKey}`)
+      );
+
+      if (due.length === 0) return;
+
+      due.forEach((rule) => {
+        firedScheduleKeysRef.current.add(`${rule.id}:${dateMinuteKey}`);
+        const label = rule.target === 'ALL' ? 'Semua Peranti' : rule.target;
+        addLog('SYS', `Timer ${rule.time}: ${label} -> ${rule.turnOn ? 'ON' : 'OFF'}`);
+        if (rule.target === 'ALL') {
+          ESP32_DEVICES.forEach((d) => dispatchEspCommand(`${d.key}:${rule.turnOn ? 'ON' : 'OFF'}`));
+        } else {
+          dispatchEspCommand(`${rule.target}:${rule.turnOn ? 'ON' : 'OFF'}`);
+        }
+      });
+
+      setSchedules((prev) =>
+        prev.map((rule) => {
+          if (!due.some((d) => d.id === rule.id)) return rule;
+          return {
+            ...rule,
+            enabled: rule.repeatDaily ? true : false,
+            lastTriggeredKey: dateMinuteKey,
+          };
+        })
+      );
+    };
+
+    checkSchedules();
+    const interval = window.setInterval(checkSchedules, 4000);
+    return () => window.clearInterval(interval);
   }, []);
 
   const sampleVoicePhrases = useMemo(
@@ -781,21 +869,26 @@ export default function App() {
                       key={dev.key}
                       type="button"
                       onClick={() => dispatchEspCommand(`${dev.key}:${isOn ? 'OFF' : 'ON'}`)}
-                      className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition-colors ${
+                      className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition-all duration-300 ease-out ${
                         isOn
-                          ? 'border-emerald-600 bg-emerald-50 dark:border-red-600 dark:bg-red-950/35'
+                          ? 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-500/40 shadow-[0_0_18px_-4px_rgba(16,185,129,0.45)] dark:border-red-600 dark:bg-red-950/35 dark:ring-red-500/40 dark:shadow-[0_0_18px_-4px_rgba(220,38,38,0.5)]'
                           : 'border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-zinc-800 dark:bg-[#141418] dark:hover:bg-zinc-900'
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <div
-                          className={`flex h-9 w-9 items-center justify-center rounded-lg ${
-                            isOn
-                              ? 'bg-emerald-600 text-white dark:bg-red-600'
-                              : 'bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
-                          }`}
-                        >
-                          {dev.kind === 'relay' ? <Bolt className="h-4 w-4" /> : <Lightbulb className="h-4 w-4" />}
+                        <div className="relative flex h-9 w-9 items-center justify-center">
+                          {isOn && (
+                            <span className="absolute inset-0 animate-pulse rounded-lg bg-emerald-500/35 blur-[2px] dark:bg-red-500/35" />
+                          )}
+                          <div
+                            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-all duration-300 ${
+                              isOn
+                                ? 'scale-105 bg-emerald-600 text-white dark:bg-red-600'
+                                : 'bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                            }`}
+                          >
+                            {dev.kind === 'relay' ? <Bolt className="h-4 w-4" /> : <Lightbulb className="h-4 w-4" />}
+                          </div>
                         </div>
                         <div>
                           <div className="text-sm font-semibold text-slate-900 dark:text-white">{dev.label}</div>
@@ -805,15 +898,18 @@ export default function App() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {isOn && (
+                          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500 dark:bg-red-500" />
+                        )}
                         <span
-                          className={`font-mono text-xs font-bold ${
+                          className={`font-mono text-xs font-bold transition-colors duration-300 ${
                             isOn ? 'text-emerald-700 dark:text-red-400' : 'text-slate-500 dark:text-zinc-500'
                           }`}
                         >
                           {isOn ? 'ON' : 'OFF'}
                         </span>
                         <Power
-                          className={`h-4 w-4 ${
+                          className={`h-4 w-4 transition-colors duration-300 ${
                             isOn ? 'text-emerald-600 dark:text-red-500' : 'text-slate-400 dark:text-zinc-500'
                           }`}
                         />
@@ -821,6 +917,156 @@ export default function App() {
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Jadual Masa (Timer ON/OFF Automatik) */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 space-y-4 dark:border-zinc-800 dark:bg-[#141418]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <Clock className="h-4 w-4 text-emerald-600 dark:text-red-500" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Jadual Masa ESP32 (Timer)
+                      </h3>
+                      <p className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                        Jam sekarang: {clockDisplay} · Automatik ON/OFF mengikut jam
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!scheduleTime) return;
+                    const newRule: SimScheduleRule = {
+                      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                      target: scheduleTarget,
+                      turnOn: scheduleTurnOn,
+                      time: scheduleTime,
+                      enabled: true,
+                      repeatDaily: scheduleRepeatDaily,
+                    };
+                    setSchedules((prev) =>
+                      [...prev, newRule].sort((a, b) => a.time.localeCompare(b.time))
+                    );
+                    addLog(
+                      'SYS',
+                      `Jadual ditambah: ${newRule.time} · ${newRule.target === 'ALL' ? 'Semua Peranti' : newRule.target} -> ${newRule.turnOn ? 'ON' : 'OFF'}`
+                    );
+                  }}
+                  className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                >
+                  <select
+                    aria-label="Sasaran Peranti Jadual"
+                    value={scheduleTarget}
+                    onChange={(e) => setScheduleTarget(e.target.value as DeviceKey | 'ALL')}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                  >
+                    <option value="ALL">Semua</option>
+                    {ESP32_DEVICES.map((d) => (
+                      <option key={d.key} value={d.key}>{d.label}</option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Tindakan Jadual"
+                    value={scheduleTurnOn ? 'ON' : 'OFF'}
+                    onChange={(e) => setScheduleTurnOn(e.target.value === 'ON')}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                  >
+                    <option value="ON">Hidup (ON)</option>
+                    <option value="OFF">Tutup (OFF)</option>
+                  </select>
+
+                  <input
+                    aria-label="Jam Jadual"
+                    type="time"
+                    value={scheduleTime}
+                    onChange={(e) => setScheduleTime(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                  />
+
+                  <button
+                    type="submit"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-red-600 dark:hover:bg-red-700 whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Tambah
+                  </button>
+                </form>
+
+                <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-400">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleRepeatDaily((v) => !v)}
+                    className={`rounded-lg border px-2.5 py-1 font-medium transition-colors ${
+                      scheduleRepeatDaily
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:border-red-600 dark:bg-red-950/30 dark:text-red-400'
+                        : 'border-slate-200 bg-white text-slate-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400'
+                    }`}
+                  >
+                    {scheduleRepeatDaily ? 'Ulang Setiap Hari' : 'Sekali Sahaja'}
+                  </button>
+                </div>
+
+                {schedules.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 p-3 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+                    Tiada jadual ditetapkan. Pilih peranti, ON/OFF dan jam di atas untuk automasi mengikut waktu.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {schedules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
+                            {rule.time}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                              rule.turnOn
+                                ? 'bg-emerald-600 text-white dark:bg-red-600'
+                                : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+                            }`}
+                          >
+                            {rule.turnOn ? 'ON' : 'OFF'}
+                          </span>
+                          <span className="truncate text-xs text-slate-600 dark:text-zinc-400">
+                            {rule.target === 'ALL' ? 'Semua Peranti' : rule.target} · {rule.repeatDaily ? 'Harian' : 'Sekali'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSchedules((prev) =>
+                                prev.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r))
+                              )
+                            }
+                            className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                              rule.enabled
+                                ? 'bg-emerald-600 text-white dark:bg-red-600'
+                                : 'bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                            }`}
+                          >
+                            {rule.enabled ? 'Aktif' : 'Off'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSchedules((prev) => prev.filter((r) => r.id !== rule.id))}
+                            aria-label="Padam jadual"
+                            className="p-1 text-slate-400 hover:text-red-500"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -842,9 +1088,9 @@ export default function App() {
                     return (
                       <div
                         key={dev.key}
-                        className={`rounded-xl border p-3 text-center transition-colors ${
+                        className={`rounded-xl border p-3 text-center transition-all duration-300 ease-out ${
                           isOn
-                            ? 'border-emerald-600 bg-emerald-600 text-white dark:border-red-600 dark:bg-red-600'
+                            ? 'animate-pulse border-emerald-600 bg-emerald-600 text-white shadow-[0_0_16px_-2px_rgba(16,185,129,0.55)] dark:border-red-600 dark:bg-red-600 dark:shadow-[0_0_16px_-2px_rgba(220,38,38,0.6)]'
                             : 'border-slate-200 bg-white text-slate-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
                         }`}
                       >

@@ -178,6 +178,12 @@ class MainActivity : ComponentActivity() {
                         onSetAllDevices = viewModel::setAllDevices,
                         onSendPing = viewModel::sendPing,
                         onSendStatus = viewModel::sendStatusQuery,
+                        onSendRawCommand = viewModel::sendRawCommand,
+                        onOpenAddSchedule = viewModel::openAddScheduleDialog,
+                        onDismissAddSchedule = viewModel::closeAddScheduleDialog,
+                        onAddSchedule = viewModel::addSchedule,
+                        onToggleSchedule = viewModel::toggleScheduleEnabled,
+                        onDeleteSchedule = viewModel::deleteSchedule,
                         onDismissBanner = viewModel::clearStatusMessage,
                         onOpenSettings = { showSettings = true },
                         onCancelAutoReconnect = viewModel::cancelAutoReconnect

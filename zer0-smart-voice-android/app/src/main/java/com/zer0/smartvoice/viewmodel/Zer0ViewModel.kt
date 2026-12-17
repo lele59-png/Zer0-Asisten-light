@@ -13,6 +13,7 @@ import com.zer0.smartvoice.model.LlamaEngineStatus
 import com.zer0.smartvoice.model.LogDirection
 import com.zer0.smartvoice.model.LogEntry
 import com.zer0.smartvoice.model.MicStatus
+import com.zer0.smartvoice.model.ScheduleRule
 import com.zer0.smartvoice.model.SmartDeviceId
 import com.zer0.smartvoice.model.VoiceLanguage
 import com.zer0.smartvoice.voice.OfflineSpeechManager
@@ -25,10 +26,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class Zer0UiState(
     val themeMode: AppThemeMode = AppThemeMode.DARK_CRIMSON,
@@ -56,6 +62,9 @@ data class Zer0UiState(
     val lastTranscript: String = "",
     val partialTranscript: String = "",
     val deviceStates: Map<SmartDeviceId, Boolean> = SmartDeviceId.entries.associateWith { false },
+    val schedules: List<ScheduleRule> = emptyList(),
+    val showAddScheduleDialog: Boolean = false,
+    val currentTimeDisplay: String = "",
     val logs: List<LogEntry> = emptyList(),
     val statusMessage: String? = null,
     val showDevicePicker: Boolean = false
@@ -89,7 +98,9 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
             ttsFeedbackEnabled = prefs.getBoolean("tts_enabled", true),
             preferOfflineSpeech = prefs.getBoolean("prefer_offline_speech", true),
             autoReconnectEnabled = prefs.getBoolean("auto_reconnect_enabled", true),
-            useLlamaNlu = prefs.getBoolean("use_llama_nlu", true)
+            useLlamaNlu = prefs.getBoolean("use_llama_nlu", true),
+            schedules = loadSchedulesFromPrefs(),
+            currentTimeDisplay = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
         )
     )
     val uiState: StateFlow<Zer0UiState> = _uiState.asStateFlow()
@@ -226,6 +237,9 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+
+        // Start automated clock ticker for scheduled ESP32 ON/OFF timers
+        startScheduleTicker()
     }
 
     fun toggleTheme() {
@@ -453,6 +467,167 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
             }
             appendLog(LogDirection.SYSTEM, "TX gagal (tidak bersambung): $clean")
         }
+    }
+
+    fun openAddScheduleDialog() {
+        _uiState.update { it.copy(showAddScheduleDialog = true) }
+    }
+
+    fun closeAddScheduleDialog() {
+        _uiState.update { it.copy(showAddScheduleDialog = false) }
+    }
+
+    fun addSchedule(
+        targetKey: String,
+        turnOn: Boolean,
+        hour: Int,
+        minute: Int,
+        repeatDaily: Boolean
+    ) {
+        val newRule = ScheduleRule(
+            id = UUID.randomUUID().toString(),
+            targetKey = targetKey.uppercase(Locale.ROOT),
+            turnOn = turnOn,
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            enabled = true,
+            repeatDaily = repeatDaily
+        )
+        val updated = (_uiState.value.schedules + newRule)
+            .sortedWith(compareBy<ScheduleRule> { it.hour }.thenBy { it.minute })
+        saveSchedulesToPrefs(updated)
+        _uiState.update { it.copy(schedules = updated, showAddScheduleDialog = false) }
+        appendLog(
+            LogDirection.SYSTEM,
+            "Jadual ditambah: ${newRule.formattedTime} · ${newRule.targetDisplayName} -> ${if (newRule.turnOn) "ON" else "OFF"}"
+        )
+    }
+
+    fun toggleScheduleEnabled(id: String) {
+        val updated = _uiState.value.schedules.map { rule ->
+            if (rule.id == id) rule.copy(enabled = !rule.enabled, lastTriggeredDateKey = "") else rule
+        }
+        saveSchedulesToPrefs(updated)
+        _uiState.update { it.copy(schedules = updated) }
+    }
+
+    fun deleteSchedule(id: String) {
+        val removed = _uiState.value.schedules.firstOrNull { it.id == id }
+        val updated = _uiState.value.schedules.filterNot { it.id == id }
+        saveSchedulesToPrefs(updated)
+        _uiState.update { it.copy(schedules = updated) }
+        if (removed != null) {
+            appendLog(
+                LogDirection.SYSTEM,
+                "Jadual dipadam: ${removed.formattedTime} (${removed.targetDisplayName})"
+            )
+        }
+    }
+
+    private fun startScheduleTicker() {
+        viewModelScope.launch {
+            while (isActive) {
+                evaluateDueSchedules()
+                delay(4000L)
+            }
+        }
+    }
+
+    private fun evaluateDueSchedules() {
+        val cal = Calendar.getInstance()
+        val nowHour = cal.get(Calendar.HOUR_OF_DAY)
+        val nowMinute = cal.get(Calendar.MINUTE)
+        val timeText = "%02d:%02d".format(nowHour, nowMinute)
+        val dateMinuteKey = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}-$timeText"
+
+        if (_uiState.value.currentTimeDisplay != timeText) {
+            _uiState.update { it.copy(currentTimeDisplay = timeText) }
+        }
+
+        val currentSchedules = _uiState.value.schedules
+        if (currentSchedules.isEmpty()) return
+
+        var changed = false
+        val dueRules = mutableListOf<ScheduleRule>()
+        val updated = currentSchedules.map { rule ->
+            if (rule.enabled &&
+                rule.hour == nowHour &&
+                rule.minute == nowMinute &&
+                rule.lastTriggeredDateKey != dateMinuteKey
+            ) {
+                changed = true
+                dueRules.add(rule)
+                rule.copy(
+                    enabled = if (rule.repeatDaily) true else false,
+                    lastTriggeredDateKey = dateMinuteKey
+                )
+            } else {
+                rule
+            }
+        }
+
+        if (changed) {
+            saveSchedulesToPrefs(updated)
+            _uiState.update { it.copy(schedules = updated) }
+            val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+            dueRules.forEach { rule ->
+                val targets = if (rule.targetKey.equals("ALL", ignoreCase = true)) {
+                    SmartDeviceId.entries.toList()
+                } else {
+                    listOfNotNull(SmartDeviceId.fromProtocolKey(rule.targetKey))
+                }
+                appendLog(
+                    LogDirection.SYSTEM,
+                    "Timer ${rule.formattedTime}: ${rule.targetDisplayName} -> ${if (rule.turnOn) "ON" else "OFF"}"
+                )
+                if (targets.isNotEmpty()) {
+                    executeDeviceCommands(targets, rule.turnOn, isMalay, spokenFeedback = true)
+                }
+            }
+        }
+    }
+
+    private fun loadSchedulesFromPrefs(): List<ScheduleRule> {
+        val raw = prefs.getString("device_schedules_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        ScheduleRule(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            targetKey = obj.optString("targetKey", "LED1"),
+                            turnOn = obj.optBoolean("turnOn", true),
+                            hour = obj.optInt("hour", 7).coerceIn(0, 23),
+                            minute = obj.optInt("minute", 0).coerceIn(0, 59),
+                            enabled = obj.optBoolean("enabled", true),
+                            repeatDaily = obj.optBoolean("repeatDaily", true),
+                            lastTriggeredDateKey = obj.optString("lastTriggeredDateKey", "")
+                        )
+                    )
+                }
+            }.sortedWith(compareBy<ScheduleRule> { it.hour }.thenBy { it.minute })
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveSchedulesToPrefs(list: List<ScheduleRule>) {
+        val arr = JSONArray()
+        list.forEach { rule ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", rule.id)
+                    put("targetKey", rule.targetKey)
+                    put("turnOn", rule.turnOn)
+                    put("hour", rule.hour)
+                    put("minute", rule.minute)
+                    put("enabled", rule.enabled)
+                    put("repeatDaily", rule.repeatDaily)
+                    put("lastTriggeredDateKey", rule.lastTriggeredDateKey)
+                }
+            )
+        }
+        prefs.edit().putString("device_schedules_json", arr.toString()).apply()
     }
 
     private fun handleVoiceTranscript(transcript: String) {

@@ -1,15 +1,25 @@
 package com.zer0.smartvoice.ui
 
+import android.app.TimePickerDialog
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,15 +37,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -43,6 +61,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -61,9 +80,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,10 +103,12 @@ import com.zer0.smartvoice.model.LlamaEngineStatus
 import com.zer0.smartvoice.model.LogDirection
 import com.zer0.smartvoice.model.LogEntry
 import com.zer0.smartvoice.model.MicStatus
+import com.zer0.smartvoice.model.ScheduleRule
 import com.zer0.smartvoice.model.SmartDeviceId
 import com.zer0.smartvoice.model.VoiceLanguage
 import com.zer0.smartvoice.ui.theme.LocalZer0Palette
 import com.zer0.smartvoice.viewmodel.Zer0UiState
+import java.util.Calendar
 
 @Composable
 fun Zer0DashboardScreen(
@@ -102,6 +131,12 @@ fun Zer0DashboardScreen(
     onSetAllDevices: (Boolean) -> Unit,
     onSendPing: () -> Unit,
     onSendStatus: () -> Unit,
+    onSendRawCommand: (String) -> Unit,
+    onOpenAddSchedule: () -> Unit,
+    onDismissAddSchedule: () -> Unit,
+    onAddSchedule: (targetKey: String, turnOn: Boolean, hour: Int, minute: Int, repeatDaily: Boolean) -> Unit,
+    onToggleSchedule: (String) -> Unit,
+    onDeleteSchedule: (String) -> Unit,
     onDismissBanner: () -> Unit,
     onOpenSettings: () -> Unit,
     onCancelAutoReconnect: () -> Unit
@@ -393,7 +428,25 @@ fun Zer0DashboardScreen(
                 }
             }
 
-            // 5. Protocol & Voice Log
+            // 5. Jadual Masa (Timer Automatik ON/OFF mengikut jam tertentu)
+            item {
+                ScheduleTimerCard(
+                    currentTimeDisplay = state.currentTimeDisplay,
+                    schedules = state.schedules,
+                    onOpenAdd = onOpenAddSchedule,
+                    onToggleEnabled = onToggleSchedule,
+                    onDelete = onDeleteSchedule
+                )
+            }
+
+            // 6. Protokol ESP32 & Kod C++
+            item {
+                Esp32ProtocolCard(
+                    onSendRawCommand = onSendRawCommand
+                )
+            }
+
+            // 7. Protocol & Voice Log
             item {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -428,6 +481,13 @@ fun Zer0DashboardScreen(
             onRefresh = onRefreshPairedDevices,
             onSelect = onSelectBluetoothDevice,
             onDismiss = onCloseDevicePicker
+        )
+    }
+
+    if (state.showAddScheduleDialog) {
+        AddScheduleDialog(
+            onConfirm = onAddSchedule,
+            onDismiss = onDismissAddSchedule
         )
     }
 }
@@ -924,11 +984,60 @@ private fun DeviceControlRow(
     onToggle: () -> Unit
 ) {
     val palette = LocalZer0Palette.current
+
+    val containerColor by animateColorAsState(
+        targetValue = if (isOn) palette.accentMuted else palette.surface,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "deviceContainerColor"
+    )
+    val baseBorderColor by animateColorAsState(
+        targetValue = if (isOn) palette.accent else palette.border,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "deviceBorderColor"
+    )
+    val iconBgColor by animateColorAsState(
+        targetValue = if (isOn) palette.accent else palette.surfaceElevated,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "deviceIconBgColor"
+    )
+    val iconTintColor by animateColorAsState(
+        targetValue = if (isOn) palette.onAccent else palette.textSecondary,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "deviceIconTintColor"
+    )
+    val statusTextColor by animateColorAsState(
+        targetValue = if (isOn) palette.accent else palette.textSecondary,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "deviceStatusTextColor"
+    )
+
+    val infinitePulse = rememberInfiniteTransition(label = "deviceOnPulse")
+    val pulsePhase by infinitePulse.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulsePhase"
+    )
+    val activeWeight by animateFloatAsState(
+        targetValue = if (isOn) 1f else 0f,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "activeWeight"
+    )
+
+    val borderStrokeWidth = (1f + 0.9f * activeWeight * pulsePhase).dp
+    val animatedBorderColor = baseBorderColor.copy(
+        alpha = if (isOn) (0.62f + 0.38f * pulsePhase) else 1f
+    )
+    val iconPulseScale = 1f + (0.08f * activeWeight * pulsePhase)
+
     Surface(
         onClick = onToggle,
         shape = RoundedCornerShape(14.dp),
-        color = if (isOn) palette.accentMuted else palette.surface,
-        border = BorderStroke(1.dp, if (isOn) palette.accent else palette.border)
+        color = containerColor,
+        border = BorderStroke(borderStrokeWidth, animatedBorderColor)
     ) {
         Row(
             modifier = Modifier
@@ -943,18 +1052,41 @@ private fun DeviceControlRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isOn) palette.accent else palette.surfaceElevated),
+                    modifier = Modifier.size(42.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (device.isRelay) Icons.Rounded.Bolt else Icons.Rounded.Lightbulb,
-                        contentDescription = device.displayName,
-                        tint = if (isOn) palette.onAccent else palette.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    if (activeWeight > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .graphicsLayer {
+                                    val haloScale = 1f + (0.18f * pulsePhase)
+                                    scaleX = haloScale
+                                    scaleY = haloScale
+                                    alpha = activeWeight * (0.34f * (1f - pulsePhase * 0.45f))
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.accent)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .graphicsLayer {
+                                scaleX = iconPulseScale
+                                scaleY = iconPulseScale
+                            }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(iconBgColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (device.isRelay) Icons.Rounded.Bolt else Icons.Rounded.Lightbulb,
+                            contentDescription = device.displayName,
+                            tint = iconTintColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -967,7 +1099,7 @@ private fun DeviceControlRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${device.malayName} · GPIO ${device.gpioPin}",
+                        text = "${device.malayName} · GPIO ${device.gpioPin} · ${device.protocolKey}:${if (isOn) "ON" else "OFF"}",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = palette.textSecondary,
@@ -982,18 +1114,32 @@ private fun DeviceControlRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (activeWeight > 0.05f) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .graphicsLayer {
+                                val dotScale = 0.85f + (0.35f * pulsePhase)
+                                scaleX = dotScale
+                                scaleY = dotScale
+                                alpha = activeWeight * (0.5f + 0.5f * pulsePhase)
+                            }
+                            .clip(CircleShape)
+                            .background(palette.accent)
+                    )
+                }
                 Text(
                     text = if (isOn) "ON" else "OFF",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    color = if (isOn) palette.accent else palette.textSecondary,
+                    color = statusTextColor,
                     maxLines = 1
                 )
                 Icon(
                     imageVector = Icons.Rounded.PowerSettingsNew,
                     contentDescription = null,
-                    tint = if (isOn) palette.accent else palette.textSecondary,
+                    tint = statusTextColor,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1126,3 +1272,709 @@ private fun PairedDevicePickerDialog(
         }
     )
 }
+
+@Composable
+private fun ScheduleTimerCard(
+    currentTimeDisplay: String,
+    schedules: List<ScheduleRule>,
+    onOpenAdd: () -> Unit,
+    onToggleEnabled: (String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    val palette = LocalZer0Palette.current
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(palette.surfaceElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = "Jadual Masa",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Jadual Masa (Timer)",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Jam sekarang: ${currentTimeDisplay.ifEmpty { "--:--" }} · Automatik ON/OFF",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onOpenAdd,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = palette.onAccent
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Tambah", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+
+            if (schedules.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surfaceElevated)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = "Belum ada jadual masa. Tekan '+ Tambah' untuk tetapkan jam automatik hidup atau matikan peranti ESP32.",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    schedules.forEach { rule ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (rule.enabled) palette.accentMuted else palette.surfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (rule.enabled) palette.accent.copy(alpha = 0.6f) else palette.border,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = rule.formattedTime,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 17.sp,
+                                        color = palette.textPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (rule.turnOn) palette.accent else palette.surface,
+                                        border = BorderStroke(1.dp, if (rule.turnOn) palette.accent else palette.border)
+                                    ) {
+                                        Text(
+                                            text = if (rule.turnOn) "ON" else "OFF",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            color = if (rule.turnOn) palette.onAccent else palette.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${rule.targetDisplayName} · ${if (rule.repeatDaily) "Setiap Hari" else "Sekali"}",
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Switch(
+                                    checked = rule.enabled,
+                                    onCheckedChange = { onToggleEnabled(rule.id) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = palette.onAccent,
+                                        checkedTrackColor = palette.accent
+                                    )
+                                )
+                                IconButton(onClick = { onDelete(rule.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Padam Jadual",
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddScheduleDialog(
+    onConfirm: (targetKey: String, turnOn: Boolean, hour: Int, minute: Int, repeatDaily: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalZer0Palette.current
+    val context = LocalContext.current
+    val nowCal = remember { Calendar.getInstance() }
+    var selectedTarget by remember { mutableStateOf("LED1") }
+    var turnOn by remember { mutableStateOf(true) }
+    var hour by remember { mutableIntStateOf(nowCal.get(Calendar.HOUR_OF_DAY)) }
+    var minute by remember { mutableIntStateOf((nowCal.get(Calendar.MINUTE) + 1) % 60) }
+    var repeatDaily by remember { mutableStateOf(true) }
+
+    val targetOptions = listOf(
+        "ALL" to "Semua",
+        "LED1" to "LED 1",
+        "LED2" to "LED 2",
+        "LED3" to "LED 3",
+        "RELAY1" to "RELAY 1",
+        "RELAY2" to "RELAY 2"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        title = {
+            Text(
+                text = "Tambah Jadual Masa",
+                color = palette.textPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Pilih Peranti ESP32",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    targetOptions.forEach { (key, label) ->
+                        val active = selectedTarget == key
+                        Surface(
+                            onClick = { selectedTarget = key },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) palette.accent else palette.surfaceElevated,
+                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) palette.onAccent else palette.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Tindakan Automatik",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(true to "Hidupkan (ON)", false to "Matikan (OFF)").forEach { (value, label) ->
+                        val active = turnOn == value
+                        Surface(
+                            onClick = { turnOn = value },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) palette.accent else palette.surfaceElevated,
+                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) palette.onAccent else palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Tetapkan Jam & Minit (Format 24 Jam)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary
+                )
+
+                Surface(
+                    onClick = {
+                        TimePickerDialog(
+                            context,
+                            { _, pickedH, pickedM ->
+                                hour = pickedH
+                                minute = pickedM
+                            },
+                            hour,
+                            minute,
+                            true
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "%02d : %02d".format(hour, minute),
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 24.sp,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = "Pilih Jam",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { hour = (hour + 23) % 24 },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("-1 Jam", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { hour = (hour + 1) % 24 },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+1 Jam", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { minute = (minute + 59) % 60 },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("-1 Min", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { minute = (minute + 1) % 60 },
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+1 Min", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(true to "Setiap Hari", false to "Sekali Sahaja").forEach { (daily, label) ->
+                        val active = repeatDaily == daily
+                        Surface(
+                            onClick = { repeatDaily = daily },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) palette.accent else palette.surfaceElevated,
+                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (active) palette.onAccent else palette.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedTarget, turnOn, hour, minute, repeatDaily) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent
+                )
+            ) {
+                Text("Simpan", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = palette.textSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun Esp32ProtocolCard(
+    onSendRawCommand: (String) -> Unit
+) {
+    val palette = LocalZer0Palette.current
+    val clipboard = LocalClipboardManager.current
+    var showCppCode by remember { mutableStateOf(false) }
+    var copiedCode by remember { mutableStateOf(false) }
+
+    val protocolRows = remember {
+        listOf(
+            Triple("PING", "PONG", "Semak sambungan BluetoothSerial"),
+            Triple("STATUS", "Zer0-Voice:READY", "Sahkan ESP32 sedia menerima arahan"),
+            Triple("LED1:ON / OFF", "GPIO 23", "Lampu satu (LED 1)"),
+            Triple("LED2:ON / OFF", "GPIO 22", "Lampu dua (LED 2)"),
+            Triple("LED3:ON / OFF", "GPIO 21", "Lampu tiga (LED 3)"),
+            Triple("RELAY1:ON / OFF", "GPIO 19", "Geganti satu (Relay 1)"),
+            Triple("RELAY2:ON / OFF", "GPIO 18", "Geganti dua (Relay 2)")
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.border)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(palette.surfaceElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = "Protokol ESP32",
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Protokol ESP32 (Bluetooth SPP)",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "SerialBT(\"Zer0-Voice\") · 115200 baud · Tamat dengan \\n",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                protocolRows.forEach { (cmd, info, desc) ->
+                    val isSystem = cmd == "PING" || cmd == "STATUS"
+                    val key = cmd.substringBefore(":")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surfaceElevated)
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = cmd,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$info · $desc",
+                                fontSize = 11.sp,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isSystem) {
+                            OutlinedButton(
+                                onClick = { onSendRawCommand(cmd) },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("Uji", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(
+                                    onClick = { onSendRawCommand("$key:ON") },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = palette.accent
+                                ) {
+                                    Text(
+                                        text = "ON",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = palette.onAccent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { onSendRawCommand("$key:OFF") },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = palette.surface,
+                                    border = BorderStroke(1.dp, palette.border)
+                                ) {
+                                    Text(
+                                        text = "OFF",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showCppCode = !showCppCode },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.3f)
+                ) {
+                    Icon(
+                        imageVector = if (showCppCode) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (showCppCode) "Tutup Kod C++" else "Kod C++ ESP32 (.ino)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(ESP32_ARDUINO_CPP_SNIPPET))
+                        copiedCode = true
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (copiedCode) "Disalin" else "Salin C++",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (showCppCode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.background)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = ESP32_ARDUINO_CPP_SNIPPET,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = palette.textPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val ESP32_ARDUINO_CPP_SNIPPET = """#include "BluetoothSerial.h"
+BluetoothSerial SerialBT;
+
+#define LED1 23
+#define LED2 22
+#define LED3 21
+#define RELAY1 19
+#define RELAY2 18
+
+String input = "";
+
+void setDevice(String device, bool state) {
+  int value = state ? HIGH : LOW;
+  if (device == "LED1") digitalWrite(LED1, value);
+  else if (device == "LED2") digitalWrite(LED2, value);
+  else if (device == "LED3") digitalWrite(LED3, value);
+  else if (device == "RELAY1") digitalWrite(RELAY1, value);
+  else if (device == "RELAY2") digitalWrite(RELAY2, value);
+  else { SerialBT.println("ERROR:UNKNOWN_DEVICE"); return; }
+  SerialBT.println(device + String(state ? ":ON" : ":OFF"));
+}
+
+void processCommand(String cmd) {
+  cmd.trim(); cmd.toUpperCase();
+  if (cmd == "PING") { SerialBT.println("PONG"); return; }
+  if (cmd == "STATUS") { SerialBT.println("Zer0-Voice:READY"); return; }
+  int sep = cmd.indexOf(':');
+  if (sep < 0) { SerialBT.println("ERROR:INVALID_COMMAND"); return; }
+  String dev = cmd.substring(0, sep), act = cmd.substring(sep + 1);
+  if (act == "ON") setDevice(dev, true);
+  else if (act == "OFF") setDevice(dev, false);
+  else SerialBT.println("ERROR:INVALID_ACTION");
+}
+
+void setup() {
+  Serial.begin(115200);
+  int pins[] = {LED1, LED2, LED3, RELAY1, RELAY2};
+  for (int p : pins) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+  SerialBT.begin("Zer0-Voice");
+}
+
+void loop() {
+  while (SerialBT.available()) {
+    char c = SerialBT.read();
+    if (c == '\n') { processCommand(input); input = ""; }
+    else if (c != '\r') input += c;
+  }
+}"""

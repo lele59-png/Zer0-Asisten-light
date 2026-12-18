@@ -32,8 +32,12 @@ import {
   ESP32_DEVICES,
   simulateEsp32ProcessCommand,
 } from './voiceParser';
+import JSZip from 'jszip';
 import { ProtocolReference } from './components/ProtocolReference';
 import { FirmwareExportView } from './components/FirmwareExportView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   AccuracyStatus,
   VoiceHistoryEntry,
@@ -75,6 +79,7 @@ interface SpeechRecognitionInstance {
 const WAKE_SUGGESTIONS = [DEFAULT_WAKE_WORD, 'Hai Rumah', 'Ok Zer0', 'Jarvis', 'Buka Sistem'];
 
 export default function App() {
+  const isOnline = useOnlineStatus();
   const [activeTab, setActiveTab] = useState<ActiveTab>('simulator');
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark-crimson');
 
@@ -640,6 +645,12 @@ export default function App() {
       if (ev.error === 'not-allowed') {
         addLog('SYS', 'Kebenaran mikrofon pelayar ditolak.');
         stopBrowserListening();
+      } else if (ev.error === 'network') {
+        addLog(
+          'SYS',
+          'Web Speech API pelayar memerlukan sambungan atau pek offline. Gunakan input teks / frasa contoh atau APK Android untuk suara offline penuh.'
+        );
+        stopBrowserListening();
       }
     };
 
@@ -751,8 +762,62 @@ export default function App() {
     setTimeout(() => setWakeSavedNotice(false), 2200);
   };
 
-  const handleDownloadZip = () => {
-    window.location.href = '/api/download-zip';
+  const handleDownloadZip = async () => {
+    if (navigator.onLine) {
+      try {
+        const res = await fetch('/api/download-zip');
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'Zer0-Smart-Voice-Android-Studio.zip';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          return;
+        }
+      } catch {
+        // Fallback to offline cached JSZip build below
+      }
+    }
+
+    try {
+      let cachedFiles: Array<{ path: string; content: string }> = [];
+      const raw = localStorage.getItem('zer0_cached_project_files');
+      if (raw) {
+        cachedFiles = JSON.parse(raw) as Array<{ path: string; content: string }>;
+      } else if ('caches' in window) {
+        const cachedResp = await caches.match('/api/project-files');
+        if (cachedResp) {
+          const json = (await cachedResp.json()) as { files?: Array<{ path: string; content: string }> };
+          cachedFiles = json.files || [];
+        }
+      }
+
+      if (cachedFiles.length === 0) {
+        addLog('SYS', 'Mod Offline: Buka sekali ketika online dahulu untuk cache fail ZIP Android Studio.');
+        return;
+      }
+
+      const zip = new JSZip();
+      for (const file of cachedFiles) {
+        zip.file(file.path, file.content);
+      }
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Zer0-Smart-Voice-Android-Studio.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      addLog('SYS', 'ZIP Projek Android Studio dijana secara offline daripada cache tempatan.');
+    } catch {
+      addLog('SYS', 'Gagal menjana fail ZIP secara offline.');
+    }
   };
 
   return (
@@ -794,14 +859,17 @@ export default function App() {
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={handleDownloadZip}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-red-600 dark:hover:bg-red-700 whitespace-nowrap shrink-0 sm:px-4"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Muat Turun ZIP
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={handleDownloadZip}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-red-600 dark:hover:bg-red-700 whitespace-nowrap shrink-0 sm:px-4"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Muat Turun ZIP
+            </button>
+          </div>
         </div>
 
         {/* Mobile Nav Row */}
@@ -1795,12 +1863,26 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="border-t border-slate-200 pt-4 dark:border-zinc-800">
+              <div className="border-t border-slate-200 pt-4 dark:border-zinc-800 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-medium text-slate-900 dark:text-white">
+                      Mod Offline &amp; Pemasangan PWA
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-zinc-400">
+                      {isOnline
+                        ? 'Dalam talian · Service Worker menyimpan aplikasi, simulator & penjana firmware secara lokal'
+                        : 'Mod Offline aktif · Simulator, sejarah suara & eksport .ino berfungsi tanpa internet'}
+                    </div>
+                  </div>
+                  <PWAInstallButton />
+                </div>
+
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <div className="text-sm font-medium text-slate-900 dark:text-white">Pakej Projek Android Studio</div>
                     <div className="text-xs text-slate-500 dark:text-zinc-400">
-                      Sertakan skrin Tetapan &amp; wake word tersuai
+                      Sertakan skrin Tetapan &amp; wake word tersuai (sokong jana ZIP offline)
                     </div>
                   </div>
                   <button
@@ -1821,6 +1903,7 @@ export default function App() {
 
         {activeTab === 'protocol' && <ProtocolReference />}
       </main>
+      <OfflineIndicator />
     </div>
   );
 }

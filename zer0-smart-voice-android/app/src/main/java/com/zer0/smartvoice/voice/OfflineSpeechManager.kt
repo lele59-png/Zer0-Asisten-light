@@ -272,6 +272,20 @@ class OfflineSpeechManager(
                         restartRecognition(delayMs = 450L)
                     }
 
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_SERVER -> {
+                        if (!preferOfflineSpeech) {
+                            preferOfflineSpeech = true
+                            onErrorMessage("Tiada internet — bertukar automatik ke pengecaman suara offline.")
+                            restartRecognition(delayMs = 250L)
+                        } else {
+                            onMissingOfflinePack(activeLocaleTag)
+                            onErrorMessage("Tiada sambungan internet. Pasang pek suara offline ($activeLocaleTag) dalam Tetapan.")
+                            stopListening()
+                        }
+                    }
+
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                     SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
                         if (!fallbackAttempted && selectedLanguage == VoiceLanguage.AUTO) {

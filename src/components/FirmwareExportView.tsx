@@ -333,17 +333,23 @@ export function FirmwareExportView() {
     setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleDownloadFile = (targetFormat: 'ino' | 'cpp') => {
+  const handleDownloadFile = async (targetFormat: 'ino' | 'cpp') => {
     const isDefaultIno =
       targetFormat === 'ino' &&
       JSON.stringify(config) === JSON.stringify(DEFAULT_CONFIG);
 
-    if (isDefaultIno) {
-      window.location.href = '/api/download-firmware';
-      return;
+    let content = generateEsp32FirmwareCode(config, targetFormat === 'cpp');
+    if (isDefaultIno && navigator.onLine) {
+      try {
+        const res = await fetch('/api/download-firmware');
+        if (res.ok) {
+          content = await res.text();
+        }
+      } catch {
+        // Fallback to locally generated firmware when offline
+      }
     }
 
-    const content = generateEsp32FirmwareCode(config, targetFormat === 'cpp');
     const filename =
       targetFormat === 'ino' ? 'Zer0_Smart_Voice_ESP32.ino' : 'main.cpp';
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });

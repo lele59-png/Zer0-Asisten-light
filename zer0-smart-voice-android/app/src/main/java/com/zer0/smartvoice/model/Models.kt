@@ -2,7 +2,8 @@ package com.zer0.smartvoice.model
 
 enum class AppThemeMode {
     DARK_CRIMSON,   // Hitam - Merah - Putih
-    LIGHT_EMERALD   // Putih - Hijau
+    LIGHT_EMERALD,  // Putih - Hijau
+    CHRISTMAS       // Tema Krismas (25/12)
 }
 
 enum class VoiceLanguage(val localeTag: String, val label: String) {
@@ -97,3 +98,29 @@ data class ScheduleRule(
         }
 }
 
+enum class DashboardTab(val label: String) {
+    KAWALAN("Kawalan"),
+    PROTOKOL("Protokol"),
+    SEJARAH("Sejarah"),
+    FIRMWARE("Firmware")
+}
+
+enum class AccuracyReview {
+    UNVERIFIED,
+    ACCURATE,
+    INACCURATE
+}
+
+data class VoiceHistoryEntry(
+    val id: Long,
+    val timestamp: String,
+    val rawTranscript: String,
+    val normalizedText: String,
+    val wakeWordMatched: Boolean,
+    val engine: String,
+    val resolvedCommand: String,
+    val isRecognized: Boolean,
+    val isMalay: Boolean,
+    val latencyMs: Long,
+    val review: AccuracyReview = AccuracyReview.UNVERIFIED
+)

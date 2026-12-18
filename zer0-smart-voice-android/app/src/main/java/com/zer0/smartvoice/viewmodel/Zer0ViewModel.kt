@@ -2,10 +2,14 @@ package com.zer0.smartvoice.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zer0.smartvoice.bluetooth.BluetoothSppManager
 import com.zer0.smartvoice.llm.LlamaCommandEngine
+import com.zer0.smartvoice.model.AccuracyReview
 import com.zer0.smartvoice.model.AppThemeMode
 import com.zer0.smartvoice.model.BluetoothDeviceInfo
 import com.zer0.smartvoice.model.BluetoothStatus
@@ -15,12 +19,16 @@ import com.zer0.smartvoice.model.LogEntry
 import com.zer0.smartvoice.model.MicStatus
 import com.zer0.smartvoice.model.ScheduleRule
 import com.zer0.smartvoice.model.SmartDeviceId
+import com.zer0.smartvoice.model.VoiceHistoryEntry
 import com.zer0.smartvoice.model.VoiceLanguage
+import com.zer0.smartvoice.voice.BackgroundVoiceService
 import com.zer0.smartvoice.voice.OfflineSpeechManager
 import com.zer0.smartvoice.voice.ParsedVoiceIntent
 import com.zer0.smartvoice.voice.VoiceCommandParser
 import com.zer0.smartvoice.voice.VoiceFeedbackManager
 import com.zer0.smartvoice.voice.VoicePackHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +48,7 @@ data class Zer0UiState(
     val themeMode: AppThemeMode = AppThemeMode.DARK_CRIMSON,
     val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO,
     val wakeWordEnabled: Boolean = true,
+    val backgroundListeningEnabled: Boolean = false,
     val customWakeWord: String = VoiceCommandParser.DEFAULT_WAKE_WORD,
     val ttsFeedbackEnabled: Boolean = true,
     val preferOfflineSpeech: Boolean = true,
@@ -66,6 +75,9 @@ data class Zer0UiState(
     val showAddScheduleDialog: Boolean = false,
     val currentTimeDisplay: String = "",
     val logs: List<LogEntry> = emptyList(),
+    val voiceHistory: List<VoiceHistoryEntry> = emptyList(),
+    val isChristmasPlaying: Boolean = false,
+    val christmasAutoScheduleEnabled: Boolean = true,
     val statusMessage: String? = null,
     val showDevicePicker: Boolean = false
 )
@@ -75,6 +87,8 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("zer0_smart_voice_prefs", Context.MODE_PRIVATE)
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
     private var logCounter = 0L
+
+    private var historyCounter = 0L
 
     private val initialTheme = runCatching {
         AppThemeMode.valueOf(prefs.getString("theme_mode", AppThemeMode.DARK_CRIMSON.name)!!)
@@ -94,13 +108,15 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
             themeMode = initialTheme,
             voiceLanguage = initialLang,
             wakeWordEnabled = prefs.getBoolean("wake_word_enabled", true),
+            backgroundListeningEnabled = prefs.getBoolean("background_listening_enabled", false),
             customWakeWord = initialWakeWord,
             ttsFeedbackEnabled = prefs.getBoolean("tts_enabled", true),
             preferOfflineSpeech = prefs.getBoolean("prefer_offline_speech", true),
             autoReconnectEnabled = prefs.getBoolean("auto_reconnect_enabled", true),
             useLlamaNlu = prefs.getBoolean("use_llama_nlu", true),
             schedules = loadSchedulesFromPrefs(),
-            currentTimeDisplay = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            currentTimeDisplay = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()),
+            christmasAutoScheduleEnabled = prefs.getBoolean("christmas_auto_schedule_enabled", true)
         )
     )
     val uiState: StateFlow<Zer0UiState> = _uiState.asStateFlow()
@@ -111,6 +127,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     private val llamaEngine = LlamaCommandEngine(application)
 
     private var waitingCommandAfterWake = false
+    private var christmasJob: Job? = null
 
     init {
         bluetoothManager = BluetoothSppManager(
@@ -205,6 +222,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
 
         speechManager.setLanguage(initialLang)
         speechManager.setWakeWordEnabled(_uiState.value.wakeWordEnabled)
+        speechManager.setBackgroundListeningEnabled(_uiState.value.backgroundListeningEnabled)
         speechManager.setPreferOffline(_uiState.value.preferOfflineSpeech)
         speechManager.setCustomWakeWord(initialWakeWord)
         refreshPairedDevices()
@@ -243,10 +261,10 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTheme() {
-        val next = if (_uiState.value.themeMode == AppThemeMode.DARK_CRIMSON) {
-            AppThemeMode.LIGHT_EMERALD
-        } else {
-            AppThemeMode.DARK_CRIMSON
+        val next = when (_uiState.value.themeMode) {
+            AppThemeMode.DARK_CRIMSON -> AppThemeMode.LIGHT_EMERALD
+            AppThemeMode.LIGHT_EMERALD -> AppThemeMode.CHRISTMAS
+            AppThemeMode.CHRISTMAS -> AppThemeMode.DARK_CRIMSON
         }
         setTheme(next)
     }
@@ -254,6 +272,182 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     fun setTheme(mode: AppThemeMode) {
         prefs.edit().putString("theme_mode", mode.name).apply()
         _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun setChristmasAutoScheduleEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("christmas_auto_schedule_enabled", enabled).apply()
+        _uiState.update { it.copy(christmasAutoScheduleEnabled = enabled) }
+        appendLog(
+            LogDirection.SYSTEM,
+            if (enabled) {
+                "Jadual Tema Krismas automatik (25/12 00:00): ON"
+            } else {
+                "Jadual Tema Krismas automatik (25/12 00:00): OFF"
+            }
+        )
+    }
+
+    fun toggleChristmasMode() {
+        val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+        setChristmasMode(!_uiState.value.isChristmasPlaying, isMalay = isMalay, spokenFeedback = false)
+    }
+
+    fun setChristmasMode(active: Boolean, isMalay: Boolean = true, spokenFeedback: Boolean = true) {
+        if (active) {
+            setTheme(AppThemeMode.CHRISTMAS)
+            startChristmasBuzzerAndLights()
+            val sent = bluetoothManager.sendCommand("CHRISTMAS:ON")
+            if (sent) {
+                appendLog(LogDirection.TX, "CHRISTMAS:ON")
+            } else {
+                appendLog(LogDirection.SYSTEM, "Mod Krismas aktif pada aplikasi (buzzer & beat LED)")
+            }
+            if (spokenFeedback) {
+                speakIfEnabled(
+                    if (isMalay) "Selamat Hari Krismas! Memainkan lagu dan lampu Krismas" else "It's Christmas! Playing Christmas melody and lights",
+                    isMalay
+                )
+            }
+        } else {
+            stopChristmasBuzzerAndLights()
+            val sent = bluetoothManager.sendCommand("CHRISTMAS:OFF")
+            if (sent) {
+                appendLog(LogDirection.TX, "CHRISTMAS:OFF")
+            } else {
+                appendLog(LogDirection.SYSTEM, "Mod Krismas dihentikan")
+            }
+            if (spokenFeedback) {
+                speakIfEnabled(
+                    if (isMalay) "Lagu Krismas dihentikan" else "Christmas mode stopped",
+                    isMalay
+                )
+            }
+        }
+    }
+
+    private fun startChristmasBuzzerAndLights() {
+        christmasJob?.cancel()
+        _uiState.update { it.copy(isChristmasPlaying = true) }
+
+        val notesHz = intArrayOf(
+            659, 659, 659,
+            659, 659, 659,
+            659, 784, 523, 587, 659,
+            698, 698, 698, 698,
+            698, 659, 659, 659, 659,
+            659, 587, 587, 659, 587, 784,
+            0
+        )
+        val durationsMs = intArrayOf(
+            240, 240, 480,
+            240, 240, 480,
+            240, 240, 320, 160, 640,
+            240, 240, 320, 160,
+            240, 240, 240, 120, 120,
+            240, 240, 240, 240, 480, 560,
+            450
+        )
+        val ledMasks = intArrayOf(
+            0b001, 0b010, 0b111,
+            0b100, 0b010, 0b111,
+            0b001, 0b011, 0b110, 0b101, 0b111,
+            0b010, 0b100, 0b001, 0b011,
+            0b110, 0b101, 0b010, 0b001, 0b100,
+            0b011, 0b110, 0b101, 0b010, 0b100, 0b111,
+            0b000
+        )
+
+        christmasJob = viewModelScope.launch(Dispatchers.IO) {
+            val sampleRate = 22050
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(sampleRate / 10)
+
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                    .apply { play() }
+            }.getOrNull()
+
+            try {
+                var idx = 0
+                while (isActive) {
+                    val freq = notesHz[idx]
+                    val durMs = durationsMs[idx]
+                    val mask = ledMasks[idx]
+
+                    _uiState.update { state ->
+                        val nextMap = state.deviceStates.toMutableMap()
+                        nextMap[SmartDeviceId.LED1] = (mask and 0b001) != 0
+                        nextMap[SmartDeviceId.LED2] = (mask and 0b010) != 0
+                        nextMap[SmartDeviceId.LED3] = (mask and 0b100) != 0
+                        state.copy(deviceStates = nextMap)
+                    }
+
+                    if (track != null) {
+                        val samplesCount = (sampleRate * durMs) / 1000
+                        val pcm = ShortArray(samplesCount)
+                        if (freq > 0) {
+                            val halfPeriod = sampleRate.toDouble() / (2.0 * freq)
+                            for (s in 0 until samplesCount) {
+                                val phase = ((s / halfPeriod).toInt() % 2 == 0)
+                                val fade = if (s > samplesCount - 160) (samplesCount - s) / 160.0 else 1.0
+                                pcm[s] = ((if (phase) 5200 else -5200) * fade).toInt().toShort()
+                            }
+                        }
+                        runCatching { track.write(pcm, 0, pcm.size) }
+                    } else {
+                        delay(durMs.toLong())
+                    }
+
+                    _uiState.update { state ->
+                        val nextMap = state.deviceStates.toMutableMap()
+                        nextMap[SmartDeviceId.LED1] = false
+                        nextMap[SmartDeviceId.LED2] = false
+                        nextMap[SmartDeviceId.LED3] = false
+                        state.copy(deviceStates = nextMap)
+                    }
+                    delay(55L)
+                    idx = (idx + 1) % notesHz.size
+                }
+            } finally {
+                runCatching {
+                    track?.pause()
+                    track?.flush()
+                    track?.stop()
+                    track?.release()
+                }
+            }
+        }
+    }
+
+    private fun stopChristmasBuzzerAndLights() {
+        christmasJob?.cancel()
+        christmasJob = null
+        _uiState.update { state ->
+            val nextMap = state.deviceStates.toMutableMap()
+            nextMap[SmartDeviceId.LED1] = false
+            nextMap[SmartDeviceId.LED2] = false
+            nextMap[SmartDeviceId.LED3] = false
+            state.copy(isChristmasPlaying = false, deviceStates = nextMap)
+        }
     }
 
     fun setVoiceLanguage(language: VoiceLanguage) {
@@ -271,7 +465,22 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         val wakeLabel = _uiState.value.customWakeWord
         appendLog(
             LogDirection.SYSTEM,
-            if (enabled) "Wake word '$wakeLabel' diaktifkan (aplikasi dibuka sahaja)" else "Mod arahan terus tanpa wake word"
+            if (enabled) "Wake word '$wakeLabel' diaktifkan" else "Mod arahan terus tanpa wake word"
+        )
+    }
+
+    fun setBackgroundListeningEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("background_listening_enabled", enabled).apply()
+        _uiState.update { it.copy(backgroundListeningEnabled = enabled) }
+        speechManager.setBackgroundListeningEnabled(enabled)
+        syncBackgroundServiceState()
+        appendLog(
+            LogDirection.SYSTEM,
+            if (enabled) {
+                "Pemanggilan di latar belakang: ON (kekal aktif bila aplikasi ditutup)"
+            } else {
+                "Pemanggilan di latar belakang: OFF (dijeda bila aplikasi ditutup)"
+            }
         )
     }
 
@@ -282,11 +491,22 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         waitingCommandAfterWake = false
         _uiState.update { it.copy(customWakeWord = finalPhrase) }
         speechManager.setCustomWakeWord(finalPhrase)
+        syncBackgroundServiceState()
         appendLog(LogDirection.SYSTEM, "Wake word dikemas kini kepada: '$finalPhrase'")
     }
 
     fun resetWakeWordToDefault() {
         updateCustomWakeWord(VoiceCommandParser.DEFAULT_WAKE_WORD)
+    }
+
+    private fun syncBackgroundServiceState() {
+        val app = getApplication<Application>()
+        val st = _uiState.value
+        if (st.backgroundListeningEnabled && st.isListeningActive) {
+            runCatching { BackgroundVoiceService.start(app, st.customWakeWord) }
+        } else {
+            runCatching { BackgroundVoiceService.stop(app) }
+        }
     }
 
     fun setTtsFeedbackEnabled(enabled: Boolean) {
@@ -402,6 +622,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         waitingCommandAfterWake = directCommand || !_uiState.value.wakeWordEnabled
         _uiState.update { it.copy(isListeningActive = true, statusMessage = null) }
         speechManager.startListening(directCommandMode = directCommand)
+        syncBackgroundServiceState()
         appendLog(
             LogDirection.SYSTEM,
             if (directCommand || !_uiState.value.wakeWordEnabled) {
@@ -416,6 +637,7 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         waitingCommandAfterWake = false
         _uiState.update { it.copy(isListeningActive = false, partialTranscript = "") }
         speechManager.stopListening()
+        syncBackgroundServiceState()
         appendLog(LogDirection.SYSTEM, "Mikrofon dihentikan")
     }
 
@@ -458,6 +680,16 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
     fun sendRawCommand(command: String) {
         val clean = command.trim().uppercase(Locale.ROOT)
         if (clean.isEmpty()) return
+        if (clean == "CHRISTMAS:ON") {
+            val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+            setChristmasMode(active = true, isMalay = isMalay, spokenFeedback = false)
+            return
+        }
+        if (clean == "CHRISTMAS:OFF") {
+            val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+            setChristmasMode(active = false, isMalay = isMalay, spokenFeedback = false)
+            return
+        }
         val sent = bluetoothManager.sendCommand(clean)
         if (sent) {
             appendLog(LogDirection.TX, clean)
@@ -542,6 +774,23 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
 
         if (_uiState.value.currentTimeDisplay != timeText) {
             _uiState.update { it.copy(currentTimeDisplay = timeText) }
+        }
+
+        // Jadual automatik Tema Krismas setiap 25 Disember pada jam 00:00
+        val nowMonth = cal.get(Calendar.MONTH)
+        val nowDay = cal.get(Calendar.DAY_OF_MONTH)
+        val nowYear = cal.get(Calendar.YEAR)
+        if (_uiState.value.christmasAutoScheduleEnabled &&
+            nowMonth == Calendar.DECEMBER &&
+            nowDay == 25 &&
+            nowHour == 0 &&
+            nowMinute == 0 &&
+            prefs.getInt("last_christmas_year", -1) != nowYear
+        ) {
+            prefs.edit().putInt("last_christmas_year", nowYear).apply()
+            val isMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
+            appendLog(LogDirection.SYSTEM, "25/12 00:00 — Tema Krismas & lagu buzzer LED diaktifkan automatik!")
+            setChristmasMode(active = true, isMalay = isMalay, spokenFeedback = true)
         }
 
         val currentSchedules = _uiState.value.schedules
@@ -630,6 +879,115 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("device_schedules_json", arr.toString()).apply()
     }
 
+    fun setVoiceHistoryReview(id: Long, review: AccuracyReview) {
+        _uiState.update { state ->
+            state.copy(
+                voiceHistory = state.voiceHistory.map {
+                    if (it.id == id) it.copy(review = review) else it
+                }
+            )
+        }
+    }
+
+    fun clearVoiceHistory() {
+        _uiState.update { it.copy(voiceHistory = emptyList()) }
+    }
+
+    fun runVoiceBenchmarkSuite() {
+        val wake = _uiState.value.customWakeWord
+        val samples = listOf(
+            "$wake hidupkan lampu satu",
+            "$wake matikan geganti dua",
+            "$wake turn on LED 2",
+            "$wake gelap sangat bilik ni buka lampu pertama",
+            "$wake panas lah hidupkan kipas kat relay satu",
+            "$wake saya nak tidur tutup semua",
+            "$wake it's Christmas",
+            "$wake ping",
+            "$wake mainkan muzik"
+        )
+        viewModelScope.launch {
+            samples.forEach { sample ->
+                val startNs = System.nanoTime()
+                val (intent, inferredByLlama) = llamaEngine.interpretConversationalSpeech(
+                    rawUtterance = sample,
+                    preferMalay = true,
+                    customWakeWord = wake,
+                    useLlamaModel = _uiState.value.useLlamaNlu
+                )
+                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                recordVoiceHistory(sample, wake, intent, inferredByLlama, latencyMs)
+            }
+            appendLog(LogDirection.SYSTEM, "Ujian sampel suara selesai (${samples.size} arahan)")
+        }
+    }
+
+    private fun recordVoiceHistory(
+        rawTranscript: String,
+        customWakeWord: String,
+        intent: ParsedVoiceIntent,
+        inferredByLlama: Boolean,
+        latencyMs: Long,
+        noWakeIgnored: Boolean = false
+    ) {
+        val normalized = VoiceCommandParser.normalize(rawTranscript)
+        val hasWake = VoiceCommandParser.containsWakeWord(rawTranscript, customWakeWord)
+        val (engineLabel, resolvedCmd, isRec, isMalay) = when {
+            noWakeIgnored -> Quad("Diabaikan (Tiada Wake Word)", "NO_WAKE_WORD", false, _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH)
+            intent is ParsedVoiceIntent.WakeWordOnly -> Quad("Enjin Peraturan", "WAKE_ACK", true, _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH)
+            intent is ParsedVoiceIntent.SystemCommand -> Quad(
+                if (inferredByLlama) "llama.cpp AI NLU" else "Enjin Peraturan",
+                intent.command,
+                true,
+                intent.isMalay
+            )
+            intent is ParsedVoiceIntent.ChristmasMode -> Quad(
+                if (inferredByLlama) "llama.cpp AI NLU" else "Enjin Peraturan",
+                if (intent.active) "CHRISTMAS:ON" else "CHRISTMAS:OFF",
+                true,
+                intent.isMalay
+            )
+            intent is ParsedVoiceIntent.DeviceControl -> {
+                val act = if (intent.turnOn) "ON" else "OFF"
+                val cmd = if (intent.targets.size == SmartDeviceId.entries.size) {
+                    "ALL:$act"
+                } else {
+                    intent.targets.joinToString(", ") { "${it.protocolKey}:$act" }
+                }
+                Quad(
+                    if (inferredByLlama) "llama.cpp AI NLU" else "Enjin Peraturan",
+                    cmd,
+                    true,
+                    intent.isMalay
+                )
+            }
+            else -> Quad(
+                "Tidak Dikenali",
+                "—",
+                false,
+                (intent as? ParsedVoiceIntent.Unrecognized)?.isMalay ?: true
+            )
+        }
+
+        val entry = VoiceHistoryEntry(
+            id = ++historyCounter,
+            timestamp = timeFormat.format(Date()),
+            rawTranscript = rawTranscript,
+            normalizedText = normalized,
+            wakeWordMatched = hasWake,
+            engine = engineLabel,
+            resolvedCommand = resolvedCmd,
+            isRecognized = isRec,
+            isMalay = isMalay,
+            latencyMs = latencyMs
+        )
+        _uiState.update { state ->
+            state.copy(voiceHistory = (listOf(entry) + state.voiceHistory).take(150))
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
     private fun handleVoiceTranscript(transcript: String) {
         appendLog(LogDirection.VOICE, "\"$transcript\"")
         val preferMalay = _uiState.value.voiceLanguage != VoiceLanguage.ENGLISH
@@ -638,20 +996,31 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
         val hasWake = VoiceCommandParser.containsWakeWord(transcript, customWake)
 
         if (wakeRequired && !hasWake) {
+            recordVoiceHistory(
+                rawTranscript = transcript,
+                customWakeWord = customWake,
+                intent = ParsedVoiceIntent.Unrecognized(transcript, preferMalay),
+                inferredByLlama = false,
+                latencyMs = 1L,
+                noWakeIgnored = true
+            )
             speechManager.exitCommandWindowToWakeWord()
             return
         }
 
         viewModelScope.launch {
+            val startNs = System.nanoTime()
             val (intent, inferredByLlama) = llamaEngine.interpretConversationalSpeech(
                 rawUtterance = transcript,
                 preferMalay = preferMalay,
                 customWakeWord = customWake,
                 useLlamaModel = _uiState.value.useLlamaNlu
             )
+            val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            recordVoiceHistory(transcript, customWake, intent, inferredByLlama, latencyMs)
 
             if (inferredByLlama) {
-                appendLog(LogDirection.AI, "llama.cpp mengenal pasti arahan daripada percakapan")
+                appendLog(LogDirection.AI, "llama.cpp mengenal pasti arahan (${latencyMs}ms)")
             }
 
             when (intent) {
@@ -691,6 +1060,13 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(statusMessage = err) }
                         speakIfEnabled(err, intent.isMalay)
                     }
+                    speechManager.exitCommandWindowToWakeWord()
+                }
+
+                is ParsedVoiceIntent.ChristmasMode -> {
+                    waitingCommandAfterWake = false
+                    ttsManager.playCommandSuccessBeep()
+                    setChristmasMode(active = intent.active, isMalay = intent.isMalay, spokenFeedback = true)
                     speechManager.exitCommandWindowToWakeWord()
                 }
 
@@ -785,6 +1161,20 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(esp32ReadyBanner = "Zer0-Voice:READY") }
             }
 
+            upper == "CHRISTMAS:ON" -> {
+                _uiState.update { it.copy(isChristmasPlaying = true, esp32ReadyBanner = "CHRISTMAS:ON") }
+            }
+
+            upper == "CHRISTMAS:OFF" -> {
+                _uiState.update { state ->
+                    val nextMap = state.deviceStates.toMutableMap()
+                    nextMap[SmartDeviceId.LED1] = false
+                    nextMap[SmartDeviceId.LED2] = false
+                    nextMap[SmartDeviceId.LED3] = false
+                    state.copy(isChristmasPlaying = false, deviceStates = nextMap)
+                }
+            }
+
             upper.startsWith("ERROR:") -> {
                 _uiState.update { it.copy(statusMessage = "ESP32 $upper") }
             }
@@ -825,6 +1215,8 @@ class Zer0ViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        christmasJob?.cancel()
+        runCatching { BackgroundVoiceService.stop(getApplication()) }
         speechManager.release()
         ttsManager.release()
         bluetoothManager.release()

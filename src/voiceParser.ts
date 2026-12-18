@@ -23,6 +23,7 @@ export type ParsedIntent =
   | { type: 'WAKE_WORD_ONLY' }
   | { type: 'DEVICE_CONTROL'; targets: DeviceKey[]; turnOn: boolean; isMalay: boolean; inferredByAi?: boolean }
   | { type: 'SYSTEM_COMMAND'; command: 'PING' | 'STATUS'; isMalay: boolean; inferredByAi?: boolean }
+  | { type: 'CHRISTMAS_MODE'; active: boolean; isMalay: boolean; inferredByAi?: boolean }
   | { type: 'UNRECOGNIZED'; rawText: string; isMalay: boolean };
 
 const DEFAULT_WAKE_PATTERNS = [
@@ -152,6 +153,18 @@ function detectTargets(body: string): DeviceKey[] {
   return Array.from(new Set(matched));
 }
 
+export type VoiceEngineKind = 'Rule Parser' | 'Conversational NLU' | 'Unrecognized';
+
+export interface VoiceAnalysisResult {
+  intent: ParsedIntent;
+  normalizedText: string;
+  wakeWordMatched: boolean;
+  engine: VoiceEngineKind;
+  resolvedCommand: string;
+  language: 'BM' | 'EN';
+  latencyMs: number;
+}
+
 export function parseVoiceCommand(
   rawText: string,
   preferMalay = true,
@@ -173,6 +186,10 @@ export function parseVoiceCommand(
   }
   if (/\b(status|semak status|check status|keadaan)\b/.test(body)) {
     return { type: 'SYSTEM_COMMAND', command: 'STATUS', isMalay };
+  }
+  if (/\b(christmas|xmas|krismas|hari natal)\b/.test(body)) {
+    const wantsStop = /\b(stop|off|henti|hentikan|tutup|padam|matikan|mati|disable|tamatkan)\b/.test(body);
+    return { type: 'CHRISTMAS_MODE', active: !wantsStop, isMalay };
   }
 
   const actionOn = detectAction(body);
@@ -219,6 +236,57 @@ export function parseVoiceCommand(
   return { type: 'UNRECOGNIZED', rawText: rawText.trim(), isMalay };
 }
 
+export function analyzeVoiceCommand(
+  rawText: string,
+  preferMalay = true,
+  customWakeWord: string = DEFAULT_WAKE_WORD,
+  useConversationalNlu = true
+): VoiceAnalysisResult {
+  const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const normalizedText = normalizeVoiceText(rawText);
+  const wakeWordMatched = containsWakeWord(normalizedText, customWakeWord);
+  const intent = parseVoiceCommand(rawText, preferMalay, customWakeWord, useConversationalNlu);
+  const end = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const latencyMs = Number(Math.max(0.05, end - start).toFixed(2));
+
+  let engine: VoiceEngineKind = 'Rule Parser';
+  let resolvedCommand = '—';
+  let language: 'BM' | 'EN' = preferMalay ? 'BM' : 'EN';
+
+  if (intent.type === 'WAKE_WORD_ONLY') {
+    resolvedCommand = 'WAKE_ACK';
+  } else if (intent.type === 'SYSTEM_COMMAND') {
+    engine = intent.inferredByAi ? 'Conversational NLU' : 'Rule Parser';
+    resolvedCommand = intent.command;
+    language = intent.isMalay ? 'BM' : 'EN';
+  } else if (intent.type === 'CHRISTMAS_MODE') {
+    engine = intent.inferredByAi ? 'Conversational NLU' : 'Rule Parser';
+    resolvedCommand = intent.active ? 'CHRISTMAS:ON' : 'CHRISTMAS:OFF';
+    language = intent.isMalay ? 'BM' : 'EN';
+  } else if (intent.type === 'DEVICE_CONTROL') {
+    engine = intent.inferredByAi ? 'Conversational NLU' : 'Rule Parser';
+    const act = intent.turnOn ? 'ON' : 'OFF';
+    resolvedCommand =
+      intent.targets.length === ESP32_DEVICES.length
+        ? `ALL:${act}`
+        : intent.targets.map((t) => `${t}:${act}`).join(', ');
+    language = intent.isMalay ? 'BM' : 'EN';
+  } else {
+    engine = 'Unrecognized';
+    language = intent.isMalay ? 'BM' : 'EN';
+  }
+
+  return {
+    intent,
+    normalizedText,
+    wakeWordMatched,
+    engine,
+    resolvedCommand,
+    language,
+    latencyMs,
+  };
+}
+
 export function simulateEsp32ProcessCommand(
   rawCmd: string,
   state: Record<DeviceKey, boolean>
@@ -232,6 +300,15 @@ export function simulateEsp32ProcessCommand(
   }
   if (cmd === 'STATUS') {
     return { response: 'Zer0-Voice:READY', nextState: state };
+  }
+  if (cmd === 'CHRISTMAS:ON') {
+    return { response: 'CHRISTMAS:ON', nextState: state };
+  }
+  if (cmd === 'CHRISTMAS:OFF') {
+    return {
+      response: 'CHRISTMAS:OFF',
+      nextState: { ...state, LED1: false, LED2: false, LED3: false },
+    };
   }
   const sep = cmd.indexOf(':');
   if (sep < 0) {

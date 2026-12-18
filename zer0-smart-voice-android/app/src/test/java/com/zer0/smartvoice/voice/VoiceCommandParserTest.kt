@@ -83,4 +83,19 @@ class VoiceCommandParserTest {
         assertTrue(status is ParsedVoiceIntent.SystemCommand)
         assertEquals("STATUS", (status as ParsedVoiceIntent.SystemCommand).command)
     }
+
+    @Test
+    fun christmasCommandParsesStartAndStop() {
+        val startWithWake = VoiceCommandParser.parse("Hey Zer0 it's Christmas", preferMalay = false)
+        assertTrue(startWithWake is ParsedVoiceIntent.ChristmasMode)
+        assertTrue((startWithWake as ParsedVoiceIntent.ChristmasMode).active)
+
+        val directStart = VoiceCommandParser.parse("it's Christmas")
+        assertTrue(directStart is ParsedVoiceIntent.ChristmasMode)
+        assertTrue((directStart as ParsedVoiceIntent.ChristmasMode).active)
+
+        val stopXmas = VoiceCommandParser.parse("Hey Zer0 stop Christmas", preferMalay = false)
+        assertTrue(stopXmas is ParsedVoiceIntent.ChristmasMode)
+        assertFalse((stopXmas as ParsedVoiceIntent.ChristmasMode).active)
+    }
 }

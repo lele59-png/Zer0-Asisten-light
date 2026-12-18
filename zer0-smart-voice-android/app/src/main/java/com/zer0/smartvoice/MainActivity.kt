@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
 
             LaunchedEffect(state.themeMode) {
-                val isDark = state.themeMode == AppThemeMode.DARK_CRIMSON
+                val isDark = state.themeMode != AppThemeMode.LIGHT_EMERALD
                 enableEdgeToEdge(
                     statusBarStyle = if (isDark) {
                         SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -79,6 +79,9 @@ class MainActivity : ComponentActivity() {
                     add(Manifest.permission.BLUETOOTH_ADMIN)
                     add(Manifest.permission.ACCESS_FINE_LOCATION)
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }.toTypedArray()
 
             val permissionLauncher = rememberLauncherForActivityResult(
@@ -96,7 +99,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Strictly enforce foreground-only wake word ("hanya aktif apabila aplikasi dibuka")
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
@@ -119,12 +121,21 @@ class MainActivity : ComponentActivity() {
                         onSaveWakeWord = viewModel::updateCustomWakeWord,
                         onResetWakeWord = viewModel::resetWakeWordToDefault,
                         onWakeWordToggled = viewModel::setWakeWordEnabled,
+                        onBackgroundListeningToggled = { enabled ->
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                            }
+                            viewModel.setBackgroundListeningEnabled(enabled)
+                        },
                         onTtsFeedbackToggled = viewModel::setTtsFeedbackEnabled,
                         onPreferOfflineToggled = viewModel::setPreferOfflineSpeech,
                         onInstallVoicePack = viewModel::installVoicePack,
                         onInstallTtsData = viewModel::installTtsVoiceData,
                         onAutoReconnectToggled = viewModel::setAutoReconnectEnabled,
                         onUseLlamaNluToggled = viewModel::setUseLlamaNlu,
+                        onChristmasAutoScheduleToggled = viewModel::setChristmasAutoScheduleEnabled,
                         onLanguageSelected = viewModel::setVoiceLanguage,
                         onThemeSelected = viewModel::setTheme
                     )
@@ -171,6 +182,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onLanguageSelected = viewModel::setVoiceLanguage,
                         onWakeWordToggled = viewModel::setWakeWordEnabled,
+                        onBackgroundListeningToggled = { enabled ->
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                            }
+                            viewModel.setBackgroundListeningEnabled(enabled)
+                        },
                         onTtsFeedbackToggled = viewModel::setTtsFeedbackEnabled,
                         onInstallVoicePack = viewModel::installVoicePack,
                         onEnableHybridAndListen = viewModel::enableHybridAndListen,
@@ -184,6 +203,11 @@ class MainActivity : ComponentActivity() {
                         onAddSchedule = viewModel::addSchedule,
                         onToggleSchedule = viewModel::toggleScheduleEnabled,
                         onDeleteSchedule = viewModel::deleteSchedule,
+                        onSetVoiceHistoryReview = viewModel::setVoiceHistoryReview,
+                        onClearVoiceHistory = viewModel::clearVoiceHistory,
+                        onRunVoiceBenchmark = viewModel::runVoiceBenchmarkSuite,
+                        onToggleChristmasMode = viewModel::toggleChristmasMode,
+                        onChristmasAutoScheduleToggled = viewModel::setChristmasAutoScheduleEnabled,
                         onDismissBanner = viewModel::clearStatusMessage,
                         onOpenSettings = { showSettings = true },
                         onCancelAutoReconnect = viewModel::cancelAutoReconnect

@@ -10,28 +10,38 @@ import {
   Mic,
   MicOff,
   Moon,
+  Music,
+  Play,
   Plus,
   Power,
   RotateCcw,
   Send,
   Settings,
+  Sparkles,
+  Square,
   Sun,
   Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
+  analyzeVoiceCommand,
   containsWakeWord,
   DEFAULT_WAKE_WORD,
   DeviceKey,
   ESP32_DEVICES,
-  parseVoiceCommand,
   simulateEsp32ProcessCommand,
 } from './voiceParser';
 import { ProtocolReference } from './components/ProtocolReference';
+import { FirmwareExportView } from './components/FirmwareExportView';
+import {
+  AccuracyStatus,
+  VoiceHistoryEntry,
+  VoiceHistoryView,
+} from './components/VoiceHistoryView';
 
-type ActiveTab = 'simulator' | 'settings' | 'protocol';
-type ThemeMode = 'dark-crimson' | 'light-emerald';
+type ActiveTab = 'simulator' | 'history' | 'firmware' | 'settings' | 'protocol';
+type ThemeMode = 'dark-crimson' | 'light-emerald' | 'christmas';
 type LangMode = 'auto' | 'ms-MY' | 'en-US';
 
 interface SimLogItem {
@@ -76,6 +86,13 @@ export default function App() {
   const [useLlamaNlu, setUseLlamaNlu] = useState(true);
   const [espReadyText, setEspReadyText] = useState('Zer0-Voice:READY');
   const [wakeWordEnabled, setWakeWordEnabled] = useState(true);
+  const [backgroundListeningEnabled, setBackgroundListeningEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('zer0_background_listening') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [customWakeWord, setCustomWakeWord] = useState<string>(() => {
     try {
       return localStorage.getItem('zer0_custom_wake_word') || DEFAULT_WAKE_WORD;
@@ -85,6 +102,24 @@ export default function App() {
   });
   const [draftWakeWord, setDraftWakeWord] = useState(customWakeWord);
   const [wakeSavedNotice, setWakeSavedNotice] = useState(false);
+  const [isChristmasPlaying, setIsChristmasPlaying] = useState(false);
+  const [christmasAutoScheduleEnabled, setChristmasAutoScheduleEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('zer0_christmas_auto_schedule');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const [voiceHistory, setVoiceHistory] = useState<VoiceHistoryEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem('zer0_voice_history');
+      return raw ? (JSON.parse(raw) as VoiceHistoryEntry[]) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [ttsEnabled, setTtsEnabled] = useState(true);
   const [langMode, setLangMode] = useState<LangMode>('auto');
@@ -134,23 +169,47 @@ export default function App() {
   const autoReconnectRef = useRef(autoReconnectEnabled);
   const useLlamaNluRef = useRef(useLlamaNlu);
   const wakeWordRef = useRef(wakeWordEnabled);
+  const backgroundListeningRef = useRef(backgroundListeningEnabled);
   const customWakeWordRef = useRef(customWakeWord);
   const ttsEnabledRef = useRef(ttsEnabled);
   const langModeRef = useRef(langMode);
   const deviceStatesRef = useRef(deviceStates);
+  const christmasPlayingRef = useRef(isChristmasPlaying);
+  const christmasAutoScheduleRef = useRef(christmasAutoScheduleEnabled);
+  const christmasTimerRef = useRef<number | null>(null);
+  const christmasAudioCtxRef = useRef<AudioContext | null>(null);
 
   useEffect(() => { btConnectedRef.current = btConnected; }, [btConnected]);
   useEffect(() => { autoReconnectRef.current = autoReconnectEnabled; }, [autoReconnectEnabled]);
   useEffect(() => { useLlamaNluRef.current = useLlamaNlu; }, [useLlamaNlu]);
   useEffect(() => { wakeWordRef.current = wakeWordEnabled; }, [wakeWordEnabled]);
+  useEffect(() => {
+    backgroundListeningRef.current = backgroundListeningEnabled;
+    try {
+      localStorage.setItem('zer0_background_listening', String(backgroundListeningEnabled));
+    } catch {}
+  }, [backgroundListeningEnabled]);
   useEffect(() => { customWakeWordRef.current = customWakeWord; }, [customWakeWord]);
   useEffect(() => { ttsEnabledRef.current = ttsEnabled; }, [ttsEnabled]);
   useEffect(() => { langModeRef.current = langMode; }, [langMode]);
   useEffect(() => { deviceStatesRef.current = deviceStates; }, [deviceStates]);
+  useEffect(() => { christmasPlayingRef.current = isChristmasPlaying; }, [isChristmasPlaying]);
+  useEffect(() => {
+    christmasAutoScheduleRef.current = christmasAutoScheduleEnabled;
+    try {
+      localStorage.setItem('zer0_christmas_auto_schedule', String(christmasAutoScheduleEnabled));
+    } catch {}
+  }, [christmasAutoScheduleEnabled]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('zer0_voice_history', JSON.stringify(voiceHistory));
+    } catch {}
+  }, [voiceHistory]);
 
   useEffect(() => {
-    const isDark = themeMode === 'dark-crimson';
+    const isDark = themeMode === 'dark-crimson' || themeMode === 'christmas';
     document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.classList.toggle('christmas', themeMode === 'christmas');
   }, [themeMode]);
 
   useEffect(() => {
@@ -177,6 +236,34 @@ export default function App() {
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const dateMinuteKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}-${hhmm}`;
       setClockDisplay(hhmm);
+
+      // Auto-aktifkan Tema Krismas setiap 25/12 pada jam 00:00
+      if (
+        christmasAutoScheduleRef.current &&
+        now.getMonth() === 11 &&
+        now.getDate() === 25 &&
+        now.getHours() === 0 &&
+        now.getMinutes() === 0
+      ) {
+        let alreadyTriggeredThisYear = false;
+        try {
+          alreadyTriggeredThisYear = localStorage.getItem('zer0_christmas_year') === String(now.getFullYear());
+        } catch {}
+        if (!alreadyTriggeredThisYear) {
+          try {
+            localStorage.setItem('zer0_christmas_year', String(now.getFullYear()));
+          } catch {}
+          addLog('SYS', '25/12 00:00 — Tema Krismas & lagu buzzer LED diaktifkan secara automatik!');
+          setThemeMode('christmas');
+          dispatchEspCommand('CHRISTMAS:ON');
+          speakFeedback(
+            langModeRef.current !== 'en-US'
+              ? 'Selamat Hari Krismas! Memainkan lagu dan lampu Krismas'
+              : "It's Christmas! Playing Christmas lights and melody",
+            langModeRef.current !== 'en-US'
+          );
+        }
+      }
 
       const current = schedulesRef.current;
       const due = current.filter(
@@ -219,6 +306,7 @@ export default function App() {
 
   const sampleVoicePhrases = useMemo(
     () => [
+      `${customWakeWord} it's Christmas`,
       `${customWakeWord} gelap sangat bilik ni buka lampu pertama`,
       `${customWakeWord} panas lah hidupkan kipas kat relay satu`,
       `${customWakeWord} saya nak tidur tutup semua`,
@@ -244,6 +332,91 @@ export default function App() {
     window.speechSynthesis.speak(utter);
   };
 
+  const stopChristmasShow = () => {
+    if (christmasTimerRef.current !== null) {
+      window.clearTimeout(christmasTimerRef.current);
+      christmasTimerRef.current = null;
+    }
+    christmasPlayingRef.current = false;
+    setIsChristmasPlaying(false);
+    const resetLed = { ...deviceStatesRef.current, LED1: false, LED2: false, LED3: false };
+    deviceStatesRef.current = resetLed;
+    setDeviceStates(resetLed);
+  };
+
+  const startChristmasShow = () => {
+    stopChristmasShow();
+    setThemeMode('christmas');
+    christmasPlayingRef.current = true;
+    setIsChristmasPlaying(true);
+
+    const win = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+    const AudioCtx = win.AudioContext || win.webkitAudioContext;
+    if (AudioCtx && !christmasAudioCtxRef.current) {
+      try {
+        christmasAudioCtxRef.current = new AudioCtx();
+      } catch {}
+    }
+    if (christmasAudioCtxRef.current?.state === 'suspended') {
+      christmasAudioCtxRef.current.resume().catch(() => {});
+    }
+
+    // Melodi Jingle Bells (Hz), durasi (ms), & pola beat LED1..LED3
+    const sequence: Array<[number, number, number]> = [
+      [659, 240, 0b001], [659, 240, 0b010], [659, 480, 0b111],
+      [659, 240, 0b100], [659, 240, 0b010], [659, 480, 0b111],
+      [659, 240, 0b001], [784, 240, 0b011], [523, 320, 0b110], [587, 160, 0b101], [659, 640, 0b111],
+      [698, 240, 0b010], [698, 240, 0b100], [698, 320, 0b001], [698, 160, 0b011],
+      [698, 240, 0b110], [659, 240, 0b101], [659, 240, 0b010], [659, 120, 0b001], [659, 120, 0b100],
+      [659, 240, 0b011], [587, 240, 0b110], [587, 240, 0b101], [659, 240, 0b010], [587, 480, 0b100], [784, 560, 0b111],
+      [0, 450, 0b000],
+    ];
+
+    let stepIdx = 0;
+    const stepNext = () => {
+      if (!christmasPlayingRef.current) return;
+      const [freq, durMs, mask] = sequence[stepIdx];
+
+      const beatState = {
+        ...deviceStatesRef.current,
+        LED1: (mask & 0b001) !== 0,
+        LED2: (mask & 0b010) !== 0,
+        LED3: (mask & 0b100) !== 0,
+      };
+      deviceStatesRef.current = beatState;
+      setDeviceStates(beatState);
+
+      const ctx = christmasAudioCtxRef.current;
+      if (ctx && freq > 0) {
+        try {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(freq, ctx.currentTime);
+          gain.gain.setValueAtTime(0.055, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durMs / 1000);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + durMs / 1000);
+        } catch {}
+      }
+
+      christmasTimerRef.current = window.setTimeout(() => {
+        if (!christmasPlayingRef.current) return;
+        const offBeat = { ...deviceStatesRef.current, LED1: false, LED2: false, LED3: false };
+        deviceStatesRef.current = offBeat;
+        setDeviceStates(offBeat);
+        christmasTimerRef.current = window.setTimeout(() => {
+          stepIdx = (stepIdx + 1) % sequence.length;
+          stepNext();
+        }, 55);
+      }, durMs);
+    };
+
+    stepNext();
+  };
+
   const dispatchEspCommand = (cmd: string) => {
     if (!btConnectedRef.current) {
       addLog('SYS', `TX gagal (Bluetooth terputus): ${cmd}`);
@@ -256,10 +429,25 @@ export default function App() {
     addLog('RX', response);
     if (response === 'Zer0-Voice:READY' || response === 'PONG') {
       setEspReadyText(response === 'PONG' ? 'ESP32 PONG diterima' : 'Zer0-Voice:READY');
+    } else if (response === 'CHRISTMAS:ON') {
+      startChristmasShow();
+    } else if (response === 'CHRISTMAS:OFF') {
+      stopChristmasShow();
     }
   };
 
-  const processTranscript = (raw: string) => {
+  const appendVoiceHistory = (entry: Omit<VoiceHistoryEntry, 'id' | 'timestamp' | 'accuracyStatus'>) => {
+    const now = new Date();
+    const record: VoiceHistoryEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: now.toTimeString().slice(0, 8),
+      accuracyStatus: 'unverified',
+      ...entry,
+    };
+    setVoiceHistory((prev) => [record, ...prev].slice(0, 200));
+  };
+
+  const processTranscript = (raw: string, silentTts = false) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
     setTranscriptText(trimmed);
@@ -270,18 +458,43 @@ export default function App() {
     const needsWake = wakeWordRef.current && !awaitingCommandRef.current;
     const hasWake = containsWakeWord(trimmed, activeWakePhrase);
 
+    const analysis = analyzeVoiceCommand(trimmed, preferMalay, activeWakePhrase, useLlamaNluRef.current);
+
     if (needsWake && !hasWake) {
+      appendVoiceHistory({
+        rawTranscript: trimmed,
+        normalizedText: analysis.normalizedText,
+        wakeWordMatched: false,
+        engine: 'Unrecognized',
+        intentType: 'UNRECOGNIZED',
+        resolvedCommand: 'NO_WAKE_WORD',
+        language: analysis.language,
+        latencyMs: analysis.latencyMs,
+      });
       return;
     }
 
-    const intent = parseVoiceCommand(trimmed, preferMalay, activeWakePhrase, useLlamaNluRef.current);
-    if ('inferredByAi' in intent && intent.inferredByAi) {
-      addLog('AI', 'llama.cpp (SmolLM2-135M) mengenal pasti arahan daripada percakapan');
+    const { intent } = analysis;
+    appendVoiceHistory({
+      rawTranscript: trimmed,
+      normalizedText: analysis.normalizedText,
+      wakeWordMatched: analysis.wakeWordMatched,
+      engine: analysis.engine,
+      intentType: intent.type,
+      resolvedCommand: analysis.resolvedCommand,
+      language: analysis.language,
+      latencyMs: analysis.latencyMs,
+    });
+
+    if (analysis.engine === 'Conversational NLU') {
+      addLog('AI', `llama.cpp (SmolLM2-135M) mengenal pasti arahan (${analysis.latencyMs.toFixed(2)} ms)`);
     }
     if (intent.type === 'WAKE_WORD_ONLY') {
       awaitingCommandRef.current = true;
       setAwaitingCommand(true);
-      speakFeedback(preferMalay ? 'Ya, saya dengar' : 'Yes, listening', preferMalay);
+      if (!silentTts) {
+        speakFeedback(preferMalay ? 'Ya, saya dengar' : 'Yes, listening', preferMalay);
+      }
       return;
     }
 
@@ -293,7 +506,27 @@ export default function App() {
       const msg = intent.command === 'PING'
         ? (intent.isMalay ? 'Menghantar ping ke ESP32' : 'Sending ping to ESP32')
         : (intent.isMalay ? 'Menyemak status peranti' : 'Checking device status');
-      speakFeedback(msg, intent.isMalay);
+      if (!silentTts) speakFeedback(msg, intent.isMalay);
+      return;
+    }
+
+    if (intent.type === 'CHRISTMAS_MODE') {
+      if (!btConnectedRef.current) {
+        if (intent.active) startChristmasShow();
+        else stopChristmasShow();
+      } else {
+        dispatchEspCommand(intent.active ? 'CHRISTMAS:ON' : 'CHRISTMAS:OFF');
+      }
+      if (!silentTts) {
+        speakFeedback(
+          intent.active
+            ? (intent.isMalay
+                ? 'Selamat Hari Krismas! Memainkan lagu buzzer dan lampu LED Krismas'
+                : "It's Christmas! Playing Christmas buzzer melody and LED beat")
+            : (intent.isMalay ? 'Lagu Krismas dihentikan' : 'Christmas mode stopped'),
+          intent.isMalay
+        );
+      }
       return;
     }
 
@@ -301,40 +534,66 @@ export default function App() {
       if (!btConnectedRef.current) {
         const err = intent.isMalay ? 'Bluetooth belum disambungkan' : 'Bluetooth is not connected';
         addLog('SYS', err);
-        speakFeedback(err, intent.isMalay);
+        if (!silentTts) speakFeedback(err, intent.isMalay);
         return;
       }
       const action = intent.turnOn ? 'ON' : 'OFF';
       for (const target of intent.targets) {
         dispatchEspCommand(`${target}:${action}`);
       }
-      if (intent.targets.length === ESP32_DEVICES.length) {
-        speakFeedback(
-          intent.isMalay
-            ? (intent.turnOn ? 'Semua peranti dihidupkan' : 'Semua peranti dimatikan')
-            : (intent.turnOn ? 'All devices turned on' : 'All devices turned off'),
-          intent.isMalay
-        );
-      } else {
-        const names = intent.targets
-          .map((k) => {
-            const meta = ESP32_DEVICES.find((d) => d.key === k)!;
-            return intent.isMalay ? meta.malayLabel : meta.englishLabel;
-          })
-          .join(', ');
-        speakFeedback(
-          intent.isMalay
-            ? `${names} ${intent.turnOn ? 'dihidupkan' : 'dimatikan'}`
-            : `${names} ${intent.turnOn ? 'turned on' : 'turned off'}`,
-          intent.isMalay
-        );
+      if (!silentTts) {
+        if (intent.targets.length === ESP32_DEVICES.length) {
+          speakFeedback(
+            intent.isMalay
+              ? (intent.turnOn ? 'Semua peranti dihidupkan' : 'Semua peranti dimatikan')
+              : (intent.turnOn ? 'All devices turned on' : 'All devices turned off'),
+            intent.isMalay
+          );
+        } else {
+          const names = intent.targets
+            .map((k) => {
+              const meta = ESP32_DEVICES.find((d) => d.key === k)!;
+              return intent.isMalay ? meta.malayLabel : meta.englishLabel;
+            })
+            .join(', ');
+          speakFeedback(
+            intent.isMalay
+              ? `${names} ${intent.turnOn ? 'dihidupkan' : 'dimatikan'}`
+              : `${names} ${intent.turnOn ? 'turned on' : 'turned off'}`,
+            intent.isMalay
+          );
+        }
       }
       return;
     }
 
-    speakFeedback(
-      intent.isMalay ? 'Maaf, arahan tidak difahami' : 'Sorry, command not recognized',
-      intent.isMalay
+    if (!silentTts) {
+      speakFeedback(
+        intent.isMalay ? 'Maaf, arahan tidak difahami' : 'Sorry, command not recognized',
+        intent.isMalay
+      );
+    }
+  };
+
+  const runBenchmarkSuite = () => {
+    const samples = [
+      `${customWakeWord} hidupkan lampu satu`,
+      `${customWakeWord} matikan geganti dua`,
+      `${customWakeWord} turn on LED 2`,
+      `${customWakeWord} gelap sangat bilik ni buka lampu pertama`,
+      `${customWakeWord} panas lah hidupkan kipas kat relay satu`,
+      `${customWakeWord} saya nak tidur tutup semua`,
+      `${customWakeWord} it's Christmas`,
+      `${customWakeWord} ping`,
+      `${customWakeWord} mainkan muzik`,
+    ];
+    samples.forEach((phrase) => processTranscript(phrase, true));
+    addLog('SYS', `Ujian sampel selesai (${samples.length} arahan dianalisis)`);
+  };
+
+  const handleSetHistoryAccuracy = (id: string, status: AccuracyStatus) => {
+    setVoiceHistory((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, accuracyStatus: status } : item))
     );
   };
 
@@ -412,7 +671,27 @@ export default function App() {
   };
 
   useEffect(() => {
-    return () => clearReconnectTimer();
+    const onVisibility = () => {
+      if (!isListeningRef.current) return;
+      if (document.hidden && !backgroundListeningRef.current) {
+        try {
+          recognitionRef.current?.stop();
+        } catch {}
+        addLog('SYS', 'Mikrofon dijeda (Pemanggilan di latar belakang dimatikan)');
+      } else if (!document.hidden && !backgroundListeningRef.current) {
+        try {
+          recognitionRef.current?.start();
+        } catch {}
+        addLog('SYS', 'Mikrofon disambung semula di latar hadapan');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearReconnectTimer();
+      stopChristmasShow();
+      christmasAudioCtxRef.current?.close().catch(() => {});
+    };
   }, []);
 
   const toggleBluetooth = () => {
@@ -477,23 +756,25 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-white text-slate-900 transition-colors dark:bg-[#0A0A0C] dark:text-white">
+    <div className="min-h-screen bg-white text-slate-900 transition-colors dark:bg-[#0A0A0C] dark:text-white christmas:bg-[#06130D] christmas:text-slate-50">
       {/* Top Bar Contract: Brand wordmark — Nav Links — 1 Primary Action */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-zinc-800 dark:bg-[#0A0A0C]/95">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-3.5">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-zinc-800 dark:bg-[#0A0A0C]/95 christmas:border-emerald-900 christmas:bg-[#06130D]/95">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-3 py-3 sm:gap-8 sm:px-6 sm:py-3.5">
           <button
             type="button"
             onClick={() => setActiveTab('simulator')}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+            className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 sm:text-lg"
           >
             Zer0 Smart Voice
           </button>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             {([
               ['simulator', 'Simulator'],
+              ['history', 'Sejarah Suara'],
+              ['firmware', 'Firmware ESP32'],
               ['settings', 'Tetapan'],
-              ['protocol', 'Kod ESP32'],
+              ['protocol', 'Protokol ESP32'],
             ] as const).map(([key, label]) => {
               const active = activeTab === key;
               return (
@@ -516,7 +797,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleDownloadZip}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-red-600 dark:hover:bg-red-700 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-red-600 dark:hover:bg-red-700 whitespace-nowrap shrink-0 sm:px-4"
           >
             <Download className="h-3.5 w-3.5" />
             Muat Turun ZIP
@@ -524,11 +805,13 @@ export default function App() {
         </div>
 
         {/* Mobile Nav Row */}
-        <div className="flex md:hidden items-center gap-5 overflow-x-auto border-t border-slate-100 px-6 py-2 text-xs font-medium dark:border-zinc-900">
+        <div className="flex md:hidden items-center justify-between gap-3 overflow-x-auto border-t border-slate-100 px-3 py-2 text-xs font-medium dark:border-zinc-900">
           {([
             ['simulator', 'Simulator'],
+            ['history', 'Sejarah'],
+            ['firmware', 'Firmware'],
             ['settings', 'Tetapan'],
-            ['protocol', 'Protokol ESP32'],
+            ['protocol', 'Protokol'],
           ] as const).map(([key, label]) => {
             const active = activeTab === key;
             return (
@@ -549,9 +832,9 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-6 py-8">
+      <main className="mx-auto max-w-7xl px-0 py-4 sm:px-6 sm:py-8">
         {/* Workspace Hero & Theme Switcher */}
-        <section className="mb-8 flex flex-col gap-5 border-b border-slate-200 pb-7 dark:border-zinc-800 lg:flex-row lg:items-end lg:justify-between">
+        <section className="mb-6 flex flex-col gap-4 border-b border-slate-200 px-3 pb-5 dark:border-zinc-800 sm:mb-8 sm:gap-5 sm:px-0 sm:pb-7 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
               <span>Android 8.0–15</span>
@@ -571,11 +854,11 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 self-start shrink-0">
-            <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-zinc-800 dark:bg-[#141418]">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-zinc-800 dark:bg-[#141418] christmas:border-emerald-900 christmas:bg-[#0C2117]">
               <button
                 type="button"
                 onClick={() => setThemeMode('dark-crimson')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   themeMode === 'dark-crimson'
                     ? 'bg-red-600 text-white'
                     : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
@@ -587,7 +870,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setThemeMode('light-emerald')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   themeMode === 'light-emerald'
                     ? 'bg-emerald-600 text-white'
                     : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
@@ -595,6 +878,18 @@ export default function App() {
               >
                 <Sun className="h-3.5 w-3.5" />
                 Putih-Hijau
+              </button>
+              <button
+                type="button"
+                onClick={() => setThemeMode('christmas')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  themeMode === 'christmas'
+                    ? 'bg-red-600 text-white ring-1 ring-amber-400/70'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                Krismas (25/12)
               </button>
             </div>
 
@@ -610,10 +905,10 @@ export default function App() {
         </section>
 
         {activeTab === 'simulator' && (
-          <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8 items-start">
             {/* Left Column: Android App Interactive Preview */}
-            <div className="lg:col-span-6 space-y-5">
-              <div className="flex items-center justify-between">
+            <div className="lg:col-span-6 space-y-4 sm:space-y-5">
+              <div className="flex items-center justify-between px-3 sm:px-0">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                   Simulasi Aplikasi Android
                 </h2>
@@ -628,7 +923,7 @@ export default function App() {
               </div>
 
               {/* Bluetooth Card */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 dark:border-zinc-800 dark:bg-[#141418]">
+              <div className="border-y border-slate-200 bg-slate-50 p-4 dark:border-zinc-800 dark:bg-[#141418] sm:rounded-2xl sm:border sm:p-5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -709,7 +1004,7 @@ export default function App() {
               </div>
 
               {/* Microphone, Wake Word & Start/Stop Listening */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 space-y-4 dark:border-zinc-800 dark:bg-[#141418]">
+              <div className="border-y border-slate-200 bg-slate-50 p-4 space-y-4 dark:border-zinc-800 dark:bg-[#141418] sm:rounded-2xl sm:border sm:p-5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -781,20 +1076,50 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-xs dark:border-zinc-800">
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-xs dark:border-zinc-800">
                   <span className="text-slate-700 dark:text-zinc-300">
-                    Wake Word <span className="font-mono font-semibold">&quot;{customWakeWord}&quot;</span> (Aktif bila aplikasi dibuka)
+                    Wake Word <span className="font-mono font-semibold">&quot;{customWakeWord}&quot;</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => setWakeWordEnabled((v) => !v)}
-                    className={`rounded-lg px-3 py-1 font-semibold transition-colors ${
+                    className={`rounded-lg px-3 py-1 font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       wakeWordEnabled
                         ? 'bg-emerald-600 text-white dark:bg-red-600'
                         : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
                     }`}
                   >
                     {wakeWordEnabled ? 'Aktif' : 'Dimatikan'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-xs dark:border-zinc-800">
+                  <div>
+                    <div className="font-medium text-slate-800 dark:text-zinc-200">
+                      Pemanggilan di Latar Belakang
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      {backgroundListeningEnabled
+                        ? 'ON · Mikrofon kekal aktif apabila aplikasi diminimumkan'
+                        : 'OFF · Mikrofon dijeda apabila aplikasi tidak dibuka'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBackgroundListeningEnabled((prev) => {
+                        const next = !prev;
+                        addLog('SYS', `Pemanggilan di latar belakang: ${next ? 'ON' : 'OFF'}`);
+                        return next;
+                      });
+                    }}
+                    className={`rounded-lg px-3 py-1 font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      backgroundListeningEnabled
+                        ? 'bg-emerald-600 text-white dark:bg-red-600'
+                        : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {backgroundListeningEnabled ? 'ON' : 'OFF'}
                   </button>
                 </div>
 
@@ -838,24 +1163,97 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Tema Krismas (25/12 00:00 + Buzzer + LED Beat Sync) */}
+              <div
+                className={`border-y p-4 space-y-3 sm:rounded-2xl sm:border sm:p-5 ${
+                  isChristmasPlaying || themeMode === 'christmas'
+                    ? 'border-red-600/70 bg-emerald-950/60 text-white'
+                    : 'border-slate-200 bg-slate-50 dark:border-zinc-800 dark:bg-[#141418]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                        isChristmasPlaying
+                          ? 'bg-red-600 text-white'
+                          : 'bg-emerald-900/30 text-red-500 dark:bg-zinc-800'
+                      }`}
+                    >
+                      <Music className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold">
+                        Tema Krismas · Buzzer &amp; Beat LED
+                      </div>
+                      <div className="truncate font-mono text-[11px] opacity-80">
+                        {isChristmasPlaying
+                          ? 'Aktif · Buzzer GPIO 25 & LED1–LED3 ikut beat lagu'
+                          : 'Sebut "It\'s Christmas" atau dijadualkan pada 25/12 · 00:00'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isChristmasPlaying) {
+                        if (btConnectedRef.current) dispatchEspCommand('CHRISTMAS:OFF');
+                        else stopChristmasShow();
+                      } else {
+                        if (btConnectedRef.current) dispatchEspCommand('CHRISTMAS:ON');
+                        else startChristmasShow();
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      isChristmasPlaying
+                        ? 'border border-red-500 bg-zinc-900 text-red-400 hover:bg-zinc-800'
+                        : 'bg-red-600 text-white hover:bg-red-700'
+                    }`}
+                  >
+                    {isChristmasPlaying ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    {isChristmasPlaying ? 'Henti' : "It's Christmas"}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200/60 pt-3 text-xs dark:border-zinc-800">
+                  <div>
+                    <div className="font-medium">Auto-Aktif Pada 25/12 Jam 00:00</div>
+                    <div className="font-mono text-[11px] opacity-75">
+                      Tukar ke Tema Krismas &amp; mainkan melodi buzzer secara automatik
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChristmasAutoScheduleEnabled((v) => !v)}
+                    className={`rounded-lg px-3 py-1 font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      christmasAutoScheduleEnabled
+                        ? 'bg-emerald-600 text-white dark:bg-red-600'
+                        : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {christmasAutoScheduleEnabled ? 'ON (25/12)' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+
               {/* Device Controls */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
+              <div className="space-y-2.5 px-3 sm:px-0">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                     Kawalan Peranti (LED1–LED3, RELAY1–RELAY2)
                   </h3>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => ESP32_DEVICES.forEach((d) => dispatchEspCommand(`${d.key}:ON`))}
-                      className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 whitespace-nowrap"
                     >
                       Semua ON
                     </button>
                     <button
                       type="button"
                       onClick={() => ESP32_DEVICES.forEach((d) => dispatchEspCommand(`${d.key}:OFF`))}
-                      className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900 whitespace-nowrap"
                     >
                       Semua OFF
                     </button>
@@ -869,47 +1267,39 @@ export default function App() {
                       key={dev.key}
                       type="button"
                       onClick={() => dispatchEspCommand(`${dev.key}:${isOn ? 'OFF' : 'ON'}`)}
-                      className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition-all duration-300 ease-out ${
+                      className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition-all duration-200 ease-out ${
                         isOn
-                          ? 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-500/40 shadow-[0_0_18px_-4px_rgba(16,185,129,0.45)] dark:border-red-600 dark:bg-red-950/35 dark:ring-red-500/40 dark:shadow-[0_0_18px_-4px_rgba(220,38,38,0.5)]'
+                          ? 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-500/40 dark:border-red-600 dark:bg-red-950/35 dark:ring-red-500/40'
                           : 'border-slate-200 bg-slate-50 hover:bg-slate-100 dark:border-zinc-800 dark:bg-[#141418] dark:hover:bg-zinc-900'
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <div className="relative flex h-9 w-9 items-center justify-center">
-                          {isOn && (
-                            <span className="absolute inset-0 animate-pulse rounded-lg bg-emerald-500/35 blur-[2px] dark:bg-red-500/35" />
-                          )}
-                          <div
-                            className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-all duration-300 ${
-                              isOn
-                                ? 'scale-105 bg-emerald-600 text-white dark:bg-red-600'
-                                : 'bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
-                            }`}
-                          >
-                            {dev.kind === 'relay' ? <Bolt className="h-4 w-4" /> : <Lightbulb className="h-4 w-4" />}
-                          </div>
+                        <div
+                          className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-200 ${
+                            isOn
+                              ? 'bg-emerald-600 text-white dark:bg-red-600'
+                              : 'bg-slate-200 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                          }`}
+                        >
+                          {dev.kind === 'relay' ? <Bolt className="h-4 w-4" /> : <Lightbulb className="h-4 w-4" />}
                         </div>
                         <div>
                           <div className="text-sm font-semibold text-slate-900 dark:text-white">{dev.label}</div>
-                          <div className="font-mono text-xs text-slate-500 dark:text-zinc-400">
+                          <div className="font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
                             {dev.malayLabel} · GPIO {dev.gpio} · {dev.key}:{isOn ? 'ON' : 'OFF'}
                           </div>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        {isOn && (
-                          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500 dark:bg-red-500" />
-                        )}
                         <span
-                          className={`font-mono text-xs font-bold transition-colors duration-300 ${
+                          className={`font-mono text-xs font-bold transition-colors duration-200 ${
                             isOn ? 'text-emerald-700 dark:text-red-400' : 'text-slate-500 dark:text-zinc-500'
                           }`}
                         >
                           {isOn ? 'ON' : 'OFF'}
                         </span>
                         <Power
-                          className={`h-4 w-4 transition-colors duration-300 ${
+                          className={`h-4 w-4 transition-colors duration-200 ${
                             isOn ? 'text-emerald-600 dark:text-red-500' : 'text-slate-400 dark:text-zinc-500'
                           }`}
                         />
@@ -920,7 +1310,7 @@ export default function App() {
               </div>
 
               {/* Jadual Masa (Timer ON/OFF Automatik) */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 space-y-4 dark:border-zinc-800 dark:bg-[#141418]">
+              <div className="border-y border-slate-200 bg-slate-50 p-4 space-y-4 dark:border-zinc-800 dark:bg-[#141418] sm:rounded-2xl sm:border sm:p-5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <Clock className="h-4 w-4 text-emerald-600 dark:text-red-500" />
@@ -1071,8 +1461,8 @@ export default function App() {
             </div>
 
             {/* Right Column: ESP32 Hardware Twin & Serial Log */}
-            <div className="lg:col-span-6 space-y-5">
-              <div className="flex items-center justify-between">
+            <div className="lg:col-span-6 space-y-4 sm:space-y-5">
+              <div className="flex items-center justify-between px-3 sm:px-0">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                   Kembar Perkakasan ESP32 &amp; Monitor Serial
                 </h2>
@@ -1081,31 +1471,44 @@ export default function App() {
                 </span>
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 dark:border-zinc-800 dark:bg-[#141418]">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="border-y border-slate-200 bg-slate-50 p-4 dark:border-zinc-800 dark:bg-[#141418] christmas:border-emerald-900 christmas:bg-[#0C2117] sm:rounded-2xl sm:border sm:p-5">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
                   {ESP32_DEVICES.map((dev) => {
                     const isOn = deviceStates[dev.key];
                     return (
                       <div
                         key={dev.key}
-                        className={`rounded-xl border p-3 text-center transition-all duration-300 ease-out ${
+                        className={`rounded-xl border p-3 text-center transition-colors duration-200 ${
                           isOn
-                            ? 'animate-pulse border-emerald-600 bg-emerald-600 text-white shadow-[0_0_16px_-2px_rgba(16,185,129,0.55)] dark:border-red-600 dark:bg-red-600 dark:shadow-[0_0_16px_-2px_rgba(220,38,38,0.6)]'
+                            ? 'border-emerald-600 bg-emerald-600 text-white dark:border-red-600 dark:bg-red-600'
                             : 'border-slate-200 bg-white text-slate-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
                         }`}
                       >
                         <div className="font-mono text-xs font-bold">{dev.key}</div>
-                        <div className="mt-1 font-mono text-[11px] opacity-80">GPIO {dev.gpio}</div>
+                        <div className="mt-1 font-mono text-[11px] opacity-80 tabular-nums">GPIO {dev.gpio}</div>
                         <div className="mt-2 font-mono text-xs font-semibold">
                           {isOn ? 'HIGH' : 'LOW'}
                         </div>
                       </div>
                     );
                   })}
+                  <div
+                    className={`rounded-xl border p-3 text-center transition-colors duration-200 ${
+                      isChristmasPlaying
+                        ? 'border-amber-500 bg-amber-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                    }`}
+                  >
+                    <div className="font-mono text-xs font-bold">BUZZER</div>
+                    <div className="mt-1 font-mono text-[11px] opacity-80 tabular-nums">GPIO 25</div>
+                    <div className="mt-2 font-mono text-xs font-semibold">
+                      {isChristmasPlaying ? 'TONE' : 'LOW'}
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-[#141418]">
+              <div className="overflow-hidden border-y border-slate-200 bg-white dark:border-zinc-800 dark:bg-[#141418] sm:rounded-2xl sm:border">
                 <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-zinc-800">
                   <span className="text-sm font-semibold text-slate-900 dark:text-white">
                     Log Protokol BluetoothSerial &amp; Suara
@@ -1124,7 +1527,7 @@ export default function App() {
                   ) : (
                     logs.map((entry) => (
                       <div key={entry.id} className="flex items-start gap-3 py-2">
-                        <span className="text-zinc-500 shrink-0">{entry.time}</span>
+                        <span className="text-zinc-500 shrink-0 tabular-nums">{entry.time}</span>
                         <span
                           className={`w-12 shrink-0 font-bold ${
                             entry.dir === 'TX'
@@ -1150,10 +1553,20 @@ export default function App() {
           </div>
         )}
 
+        {activeTab === 'history' && (
+          <VoiceHistoryView
+            entries={voiceHistory}
+            onSetAccuracy={handleSetHistoryAccuracy}
+            onReplayPhrase={(phrase) => processTranscript(phrase)}
+            onRunBenchmarkSuite={runBenchmarkSuite}
+            onClearHistory={() => setVoiceHistory([])}
+          />
+        )}
+
         {activeTab === 'settings' && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
             {/* Custom Wake Word Card */}
-            <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-slate-50 p-6 space-y-5 dark:border-zinc-800 dark:bg-[#141418]">
+            <div className="lg:col-span-7 border-y border-slate-200 bg-slate-50 p-4 space-y-5 dark:border-zinc-800 dark:bg-[#141418] sm:rounded-2xl sm:border sm:p-6">
               <div>
                 <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
                   Tetapan Wake Word Tersuai
@@ -1227,7 +1640,7 @@ export default function App() {
             </div>
 
             {/* Voice & Theme Preferences Card */}
-            <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-slate-50 p-6 space-y-5 dark:border-zinc-800 dark:bg-[#141418]">
+            <div className="lg:col-span-5 border-y border-slate-200 bg-slate-50 p-4 space-y-5 dark:border-zinc-800 dark:bg-[#141418] sm:rounded-2xl sm:border sm:p-6">
               <h2 className="text-xl font-semibold text-slate-900 dark:text-white">
                 Enjin Suara &amp; Tema
               </h2>
@@ -1242,13 +1655,39 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setWakeWordEnabled((v) => !v)}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     wakeWordEnabled
                       ? 'bg-emerald-600 text-white dark:bg-red-600'
                       : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
                   }`}
                 >
                   {wakeWordEnabled ? 'Aktif' : 'Dimatikan'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-zinc-800">
+                <div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-white">Pemanggilan di Latar Belakang</div>
+                  <div className="text-xs text-slate-500 dark:text-zinc-400">
+                    Benarkan pengecaman wake word kekal aktif di latar belakang
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackgroundListeningEnabled((prev) => {
+                      const next = !prev;
+                      addLog('SYS', `Pemanggilan di latar belakang: ${next ? 'ON' : 'OFF'}`);
+                      return next;
+                    });
+                  }}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    backgroundListeningEnabled
+                      ? 'bg-emerald-600 text-white dark:bg-red-600'
+                      : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {backgroundListeningEnabled ? 'ON' : 'OFF'}
                 </button>
               </div>
 
@@ -1289,6 +1728,26 @@ export default function App() {
                   }`}
                 >
                   {autoReconnectEnabled ? 'Aktif' : 'Dimatikan'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-zinc-800">
+                <div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-white">Auto-Tema Krismas (25/12 · 00:00)</div>
+                  <div className="text-xs text-slate-500 dark:text-zinc-400">
+                    Aktifkan tema &amp; lagu buzzer Krismas secara automatik setiap 25/12 jam 00:00
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChristmasAutoScheduleEnabled((v) => !v)}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    christmasAutoScheduleEnabled
+                      ? 'bg-emerald-600 text-white dark:bg-red-600'
+                      : 'bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {christmasAutoScheduleEnabled ? 'Aktif' : 'Dimatikan'}
                 </button>
               </div>
 
@@ -1357,6 +1816,8 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {activeTab === 'firmware' && <FirmwareExportView />}
 
         {activeTab === 'protocol' && <ProtocolReference />}
       </main>

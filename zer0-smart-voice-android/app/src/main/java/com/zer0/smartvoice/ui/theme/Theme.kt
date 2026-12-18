@@ -61,6 +61,21 @@ val PutihHijauPalette = Zer0Palette(
     isDark = false
 )
 
+val ChristmasPalette = Zer0Palette(
+    background = Color(0xFF06130D),   // Deep Pine Night
+    surface = Color(0xFF0C2117),      // Holly Pine
+    surfaceElevated = Color(0xFF143123),
+    border = Color(0xFF22543D),
+    textPrimary = Color(0xFFF8FAFC),
+    textSecondary = Color(0xFFBBF7D0),
+    accent = Color(0xFFDC2626),       // Festive Crimson Red
+    onAccent = Color(0xFFFFFFFF),
+    accentMuted = Color(0xFF451418),
+    positive = Color(0xFF22C55E),     // Pine Green LED highlight
+    warning = Color(0xFFF59E0B),      // Warm Christmas Gold
+    isDark = true
+)
+
 val LocalZer0Palette = staticCompositionLocalOf { HitamMerahPutihPalette }
 
 private val Zer0Typography = Typography(
@@ -98,6 +113,7 @@ fun Zer0SmartVoiceTheme(
     val palette = when (themeMode) {
         AppThemeMode.DARK_CRIMSON -> HitamMerahPutihPalette
         AppThemeMode.LIGHT_EMERALD -> PutihHijauPalette
+        AppThemeMode.CHRISTMAS -> ChristmasPalette
     }
 
     val colorScheme = if (palette.isDark) {

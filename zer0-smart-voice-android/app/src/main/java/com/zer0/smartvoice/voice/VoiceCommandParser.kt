@@ -16,6 +16,11 @@ sealed class ParsedVoiceIntent {
         val isMalay: Boolean
     ) : ParsedVoiceIntent()
 
+    data class ChristmasMode(
+        val active: Boolean,
+        val isMalay: Boolean
+    ) : ParsedVoiceIntent()
+
     data class Unrecognized(
         val rawText: String,
         val isMalay: Boolean
@@ -106,6 +111,13 @@ object VoiceCommandParser {
         }
         if (containsAnyWord(commandBody, listOf("status", "semak status", "check status", "keadaan"))) {
             return ParsedVoiceIntent.SystemCommand("STATUS", isMalay)
+        }
+        if (containsAnyWord(commandBody, listOf("christmas", "xmas", "krismas", "hari natal"))) {
+            val wantsStop = containsAnyWord(
+                commandBody,
+                listOf("stop", "off", "henti", "hentikan", "tutup", "padam", "matikan", "mati", "disable", "tamatkan")
+            )
+            return ParsedVoiceIntent.ChristmasMode(active = !wantsStop, isMalay = isMalay)
         }
 
         val actionOn = detectAction(commandBody)

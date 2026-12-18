@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant christmas (&:where(.christmas, .christmas *));
 
 @layer base {
   body {

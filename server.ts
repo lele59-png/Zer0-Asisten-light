@@ -101,6 +101,22 @@ async function startServer() {
     }
   });
 
+  app.get('/api/download-firmware', (_req, res) => {
+    try {
+      const inoPath = path.join(ANDROID_DIR, 'esp32', 'Zer0_Smart_Voice_ESP32.ino');
+      if (!fs.existsSync(inoPath)) {
+        res.status(404).json({ error: 'ESP32 firmware file not found.' });
+        return;
+      }
+      const code = fs.readFileSync(inoPath, 'utf-8');
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="Zer0_Smart_Voice_ESP32.ino"');
+      res.send(code);
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to serve ESP32 firmware file.' });
+    }
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.join(ROOT_DIR, 'dist');
     app.use(express.static(distDir));

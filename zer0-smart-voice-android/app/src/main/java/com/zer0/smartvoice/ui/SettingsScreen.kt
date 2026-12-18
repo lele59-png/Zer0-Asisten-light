@@ -5,18 +5,22 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,6 +63,7 @@ import com.zer0.smartvoice.ui.theme.LocalZer0Palette
 import com.zer0.smartvoice.viewmodel.Zer0UiState
 import com.zer0.smartvoice.voice.VoiceCommandParser
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: Zer0UiState,
@@ -66,12 +71,14 @@ fun SettingsScreen(
     onSaveWakeWord: (String) -> Unit,
     onResetWakeWord: () -> Unit,
     onWakeWordToggled: (Boolean) -> Unit,
+    onBackgroundListeningToggled: (Boolean) -> Unit,
     onTtsFeedbackToggled: (Boolean) -> Unit,
     onPreferOfflineToggled: (Boolean) -> Unit,
     onInstallVoicePack: (String) -> Unit,
     onInstallTtsData: () -> Unit,
     onAutoReconnectToggled: (Boolean) -> Unit,
     onUseLlamaNluToggled: (Boolean) -> Unit,
+    onChristmasAutoScheduleToggled: (Boolean) -> Unit,
     onLanguageSelected: (VoiceLanguage) -> Unit,
     onThemeSelected: (AppThemeMode) -> Unit
 ) {
@@ -97,10 +104,9 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                    )
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -120,7 +126,7 @@ fun SettingsScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Sesuaikan wake word, pek suara MS/ENG dan tema",
+                        text = "Wake word, mod latar belakang, pek suara & tema",
                         fontSize = 12.sp,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -134,23 +140,22 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-                ),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Wake Word Customization Card
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(0.dp),
                     color = palette.surface,
                     border = BorderStroke(1.dp, palette.border)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
@@ -159,7 +164,7 @@ fun SettingsScreen(
                             color = palette.textPrimary
                         )
                         Text(
-                            text = "Tukar frasa pengaktifan daripada '${VoiceCommandParser.DEFAULT_WAKE_WORD}' kepada apa sahaja frasa pilihan anda. Hanya aktif semasa aplikasi dibuka.",
+                            text = "Tukar frasa pengaktifan daripada '${VoiceCommandParser.DEFAULT_WAKE_WORD}' kepada apa sahaja frasa pilihan anda.",
                             fontSize = 13.sp,
                             color = palette.textSecondary
                         )
@@ -193,12 +198,13 @@ fun SettingsScreen(
                             color = palette.textSecondary
                         )
 
-                        // Quick presets
-                        Row(
+                        // Quick presets (FlowRow so it never overflows on narrow screens)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            quickSuggestions.take(3).forEach { suggestion ->
+                            quickSuggestions.forEach { suggestion ->
                                 Surface(
                                     onClick = {
                                         draftWakeWord = suggestion
@@ -232,6 +238,7 @@ fun SettingsScreen(
                                     containerColor = palette.accent,
                                     contentColor = palette.onAccent
                                 ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1.4f)
                                     .height(46.dp)
@@ -241,7 +248,9 @@ fun SettingsScreen(
                                 Text(
                                     text = if (savedFeedback) "Disimpan" else "Simpan Wake Word",
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -253,13 +262,14 @@ fun SettingsScreen(
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, palette.border),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(46.dp)
                             ) {
                                 Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.size(4.dp))
-                                Text("Asal", color = palette.textPrimary, fontSize = 13.sp)
+                                Text("Asal", color = palette.textPrimary, fontSize = 13.sp, maxLines = 1)
                             }
                         }
                     }
@@ -269,14 +279,14 @@ fun SettingsScreen(
             // Voice & Feedback Preferences
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(0.dp),
                     color = palette.surface,
                     border = BorderStroke(1.dp, palette.border)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Text(
@@ -290,7 +300,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
                                     text = "Aktifkan Wake Word",
                                     fontSize = 14.sp,
@@ -306,6 +316,40 @@ fun SettingsScreen(
                             Switch(
                                 checked = state.wakeWordEnabled,
                                 onCheckedChange = onWakeWordToggled,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = palette.onAccent,
+                                    checkedTrackColor = palette.accent
+                                )
+                            )
+                        }
+
+                        HorizontalDivider(color = palette.border)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Pemanggilan di Latar Belakang",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = if (state.backgroundListeningEnabled) {
+                                        "ON · Kekal mendengar wake word walaupun aplikasi ditutup"
+                                    } else {
+                                        "OFF · Mikrofon dijeda apabila aplikasi di latar belakang"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = state.backgroundListeningEnabled,
+                                onCheckedChange = onBackgroundListeningToggled,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = palette.onAccent,
                                     checkedTrackColor = palette.accent
@@ -477,14 +521,14 @@ fun SettingsScreen(
             // Install MS & ENG Offline Voice Packs Card
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(0.dp),
                     color = palette.surface,
                     border = BorderStroke(1.dp, palette.border)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
@@ -567,64 +611,77 @@ fun SettingsScreen(
             // Theme Picker
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(0.dp),
                     color = palette.surface,
                     border = BorderStroke(1.dp, palette.border)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Tema Antara Muka",
+                            text = "Tema Antara Muka & Krismas",
                             style = MaterialTheme.typography.titleMedium,
                             color = palette.textPrimary
                         )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                AppThemeMode.DARK_CRIMSON to "Hitam-Merah-Putih",
+                                AppThemeMode.LIGHT_EMERALD to "Putih-Hijau",
+                                AppThemeMode.CHRISTMAS to "Tema Krismas (25/12)"
+                            ).forEach { (mode, label) ->
+                                val active = state.themeMode == mode
+                                Surface(
+                                    onClick = { onThemeSelected(mode) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (active) palette.accent else palette.surfaceElevated,
+                                    border = BorderStroke(1.dp, if (active) palette.accent else palette.border)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (active) palette.onAccent else palette.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = palette.border)
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            val isDark = state.themeMode == AppThemeMode.DARK_CRIMSON
-                            Surface(
-                                onClick = { onThemeSelected(AppThemeMode.DARK_CRIMSON) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isDark) palette.accent else palette.surfaceElevated,
-                                border = BorderStroke(1.dp, if (isDark) palette.accent else palette.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Hitam-Merah-Putih",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isDark) palette.onAccent else palette.textPrimary
-                                    )
-                                }
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Auto-Tema Krismas (25/12 · 00:00)",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = "Aktifkan Tema Krismas, lagu buzzer & LED beat pada 25 Disember jam 00:00",
+                                    fontSize = 12.sp,
+                                    color = palette.textSecondary
+                                )
                             }
-                            Surface(
-                                onClick = { onThemeSelected(AppThemeMode.LIGHT_EMERALD) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (!isDark) palette.accent else palette.surfaceElevated,
-                                border = BorderStroke(1.dp, if (!isDark) palette.accent else palette.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Putih-Hijau",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (!isDark) palette.onAccent else palette.textPrimary
-                                    )
-                                }
-                            }
+                            Switch(
+                                checked = state.christmasAutoScheduleEnabled,
+                                onCheckedChange = onChristmasAutoScheduleToggled,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = palette.onAccent,
+                                    checkedTrackColor = palette.accent
+                                )
+                            )
                         }
                     }
                 }

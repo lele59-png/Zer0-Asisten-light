@@ -119,11 +119,12 @@ class LlamaCommandEngine(context: Context) {
                 append("<|im_start|>system\n")
                 append("Map Malay or English smart-home speech to ONE command token only: ")
                 append("LED1:ON, LED1:OFF, LED2:ON, LED2:OFF, LED3:ON, LED3:OFF, ")
-                append("RELAY1:ON, RELAY1:OFF, RELAY2:ON, RELAY2:OFF, ALL:ON, ALL:OFF, PING, STATUS, or NONE.\n")
+                append("RELAY1:ON, RELAY1:OFF, RELAY2:ON, RELAY2:OFF, ALL:ON, ALL:OFF, CHRISTMAS:ON, CHRISTMAS:OFF, PING, STATUS, or NONE.\n")
                 append("Examples:\n")
                 append("gelap sangat bilik ni buka lampu pertama -> LED1:ON\n")
                 append("panas lah hidupkan kipas kat relay satu -> RELAY1:ON\n")
                 append("saya nak tidur tutup semua -> ALL:OFF\n")
+                append("it's christmas -> CHRISTMAS:ON\n")
                 append("please turn on the second light -> LED2:ON\n")
                 append("check esp32 connection -> PING\n")
                 append("<|im_end|>\n")
@@ -149,6 +150,8 @@ class LlamaCommandEngine(context: Context) {
 
         if (upper.contains("PING")) return ParsedVoiceIntent.SystemCommand("PING", isMalay)
         if (upper.contains("STATUS")) return ParsedVoiceIntent.SystemCommand("STATUS", isMalay)
+        if (upper.contains("CHRISTMAS:ON")) return ParsedVoiceIntent.ChristmasMode(true, isMalay)
+        if (upper.contains("CHRISTMAS:OFF")) return ParsedVoiceIntent.ChristmasMode(false, isMalay)
         if (upper.contains("ALL:ON")) return ParsedVoiceIntent.DeviceControl(SmartDeviceId.entries.toList(), true, isMalay)
         if (upper.contains("ALL:OFF")) return ParsedVoiceIntent.DeviceControl(SmartDeviceId.entries.toList(), false, isMalay)
 

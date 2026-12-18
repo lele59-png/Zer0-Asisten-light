@@ -29,6 +29,7 @@ class OfflineSpeechManager(
 
     private var isListeningRequested = false
     private var isWakeWordEnabled = true
+    private var allowBackgroundListening = false
     private var preferOfflineSpeech = true
     private var customWakeWord: String = VoiceCommandParser.DEFAULT_WAKE_WORD
     private var isAppInForeground = true
@@ -39,7 +40,8 @@ class OfflineSpeechManager(
     private var fallbackAttempted = false
 
     private val commandWindowTimeoutRunnable = Runnable {
-        if (isInCommandWindow && isListeningRequested && isAppInForeground && isWakeWordEnabled) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (isInCommandWindow && isListeningRequested && canListenNow && isWakeWordEnabled) {
             isInCommandWindow = false
             onMicStatusChanged(MicStatus.WAITING_WAKE_WORD)
             restartRecognition(delayMs = 150L)
@@ -68,7 +70,8 @@ class OfflineSpeechManager(
         selectedLanguage = language
         activeLocaleTag = language.localeTag
         fallbackAttempted = false
-        if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (isListeningRequested && canListenNow && !isTtsSpeaking) {
             restartRecognition(delayMs = 120L)
         }
     }
@@ -78,16 +81,27 @@ class OfflineSpeechManager(
         if (!enabled) {
             mainHandler.removeCallbacks(commandWindowTimeoutRunnable)
         }
-        if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (isListeningRequested && canListenNow && !isTtsSpeaking) {
             isInCommandWindow = !enabled
             restartRecognition(delayMs = 120L)
+        }
+    }
+
+    fun setBackgroundListeningEnabled(enabled: Boolean) {
+        allowBackgroundListening = enabled
+        if (!enabled && !isAppInForeground && isListeningRequested) {
+            onAppBackgrounded()
+        } else if (enabled && !isAppInForeground && isListeningRequested && !isTtsSpeaking) {
+            restartRecognition(delayMs = 180L)
         }
     }
 
     fun setPreferOffline(enabled: Boolean) {
         preferOfflineSpeech = enabled
         fallbackAttempted = false
-        if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (isListeningRequested && canListenNow && !isTtsSpeaking) {
             restartRecognition(delayMs = 120L)
         }
     }
@@ -112,7 +126,8 @@ class OfflineSpeechManager(
             scheduleCommandTimeout()
         }
 
-        if (isAppInForeground && !isTtsSpeaking) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (canListenNow && !isTtsSpeaking) {
             restartRecognition(delayMs = 60L)
         }
     }
@@ -133,7 +148,8 @@ class OfflineSpeechManager(
         if (!isListeningRequested) return
         isInCommandWindow = true
         scheduleCommandTimeout()
-        if (isAppInForeground && !isTtsSpeaking) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (canListenNow && !isTtsSpeaking) {
             onMicStatusChanged(MicStatus.LISTENING_COMMAND)
             restartRecognition(delayMs = 180L)
         }
@@ -142,7 +158,8 @@ class OfflineSpeechManager(
     fun exitCommandWindowToWakeWord() {
         mainHandler.removeCallbacks(commandWindowTimeoutRunnable)
         isInCommandWindow = !isWakeWordEnabled
-        if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (isListeningRequested && canListenNow && !isTtsSpeaking) {
             onMicStatusChanged(
                 if (isInCommandWindow) MicStatus.LISTENING_COMMAND else MicStatus.WAITING_WAKE_WORD
             )
@@ -152,13 +169,14 @@ class OfflineSpeechManager(
 
     fun onTtsSpeakingChanged(speaking: Boolean) {
         isTtsSpeaking = speaking
+        val canListenNow = isAppInForeground || allowBackgroundListening
         mainHandler.post {
             if (speaking) {
                 mainHandler.removeCallbacks(restartRunnable)
                 destroyRecognizer()
                 onRmsChanged(0f)
                 onMicStatusChanged(MicStatus.SPEAKING_TTS)
-            } else if (isListeningRequested && isAppInForeground) {
+            } else if (isListeningRequested && canListenNow) {
                 restartRecognition(delayMs = 220L)
             } else if (!isListeningRequested) {
                 onMicStatusChanged(MicStatus.STOPPED)
@@ -176,8 +194,13 @@ class OfflineSpeechManager(
     }
 
     fun onAppBackgrounded() {
-        // Wake word and microphone MUST strictly pause when app is not open
         isAppInForeground = false
+        if (allowBackgroundListening && isListeningRequested) {
+            if (!isTtsSpeaking) {
+                restartRecognition(delayMs = 180L)
+            }
+            return
+        }
         mainHandler.removeCallbacks(commandWindowTimeoutRunnable)
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.post {
@@ -202,7 +225,8 @@ class OfflineSpeechManager(
     }
 
     private fun startRecognizerInternal() {
-        if (!isListeningRequested || !isAppInForeground || isTtsSpeaking) return
+        val canListenNow = isAppInForeground || allowBackgroundListening
+        if (!isListeningRequested || !canListenNow || isTtsSpeaking) return
         if (!hasAudioPermission() || !isSpeechRecognitionAvailable()) return
 
         destroyRecognizer()
@@ -235,7 +259,8 @@ class OfflineSpeechManager(
 
             override fun onError(error: Int) {
                 onRmsChanged(0f)
-                if (!isListeningRequested || !isAppInForeground || isTtsSpeaking) return
+                val canListenNow = isAppInForeground || allowBackgroundListening
+                if (!isListeningRequested || !canListenNow || isTtsSpeaking) return
 
                 when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
@@ -282,9 +307,10 @@ class OfflineSpeechManager(
                 val best = matches.firstOrNull { VoiceCommandParser.containsWakeWord(it, customWakeWord) }
                     ?: matches.firstOrNull()
                     ?: ""
+                val canListenNow = isAppInForeground || allowBackgroundListening
                 if (best.isNotBlank()) {
                     onFinalTranscript(best)
-                } else if (isListeningRequested && isAppInForeground && !isTtsSpeaking) {
+                } else if (isListeningRequested && canListenNow && !isTtsSpeaking) {
                     restartRecognition(delayMs = 180L)
                 }
             }
